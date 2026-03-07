@@ -15,6 +15,13 @@ Built on a foundation of professional DSP principles and powered by a custom **R
 ![Settings & Customization](assets/ScreenShot2.png)
 
 
+*Multi tabs support*
+![Multi tabs support](assets/ScreenShot3.png)
+
+*Themes and visualizers*
+![Themes and visualizers](assets/ScreenShot4.png)
+
+
 ---
 
 ## 🔥 Why JuraganAudio?
