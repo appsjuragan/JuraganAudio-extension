@@ -103,9 +103,10 @@ export function updateVisualizer(data) {
     if (!resizeCanvasToDisplaySize()) return;
 
     const isLight = document.body.classList.contains("light-mode");
-    const topColor = isLight ? "#4f46e5" : "#22d3ee";
-    const midColor = "#818cf8";
-    const bottomColor = isLight ? "rgba(79, 70, 229, 0.1)" : "rgba(255, 255, 255, 0.1)";
+    // High Gain (Peaks) = Red, Mid Gain = Yellow, Low Gain (Base) = Green (All 75% transparent)
+    const topColor = isLight ? "rgba(220, 38, 38, 0.85)" : "rgba(239, 68, 68, 0.35)";
+    const midColor = isLight ? "rgba(202, 138, 4, 0.85)" : "rgba(250, 204, 21, 0.35)";
+    const bottomColor = isLight ? "rgba(22, 163, 74, 0.85)" : "rgba(34, 197, 94, 0.35)";
 
     const scaleX = gl.canvas.width / WIDTH;
     const scaleY = gl.canvas.height / HEIGHT;

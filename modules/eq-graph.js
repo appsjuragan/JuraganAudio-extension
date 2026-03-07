@@ -34,6 +34,8 @@ export function setSampleRate(rate) {
 }
 
 export function drawEQ(filters, gainVal) {
+    const isLight = document.body.classList.contains("light-mode");
+
     // Corresponds to $
     if (eqSvg) eqSvg.clear();
     if (gainSvg) gainSvg.clear();
@@ -53,7 +55,8 @@ export function drawEQ(filters, gainVal) {
     gainSvg.attr({ fill: "transparent", height: EQMath.HEIGHT, width: EQMath.GAIN_WIDTH });
 
     // Background rect
-    eqSvg.rect(0, 0, EQMath.WIDTH, EQMath.HEIGHT).attr({ stroke: "rgba(255,255,255,0.1)" });
+    const bgStroke = isLight ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.1)";
+    eqSvg.rect(0, 0, EQMath.WIDTH, EQMath.HEIGHT).attr({ stroke: bgStroke });
 
     // Draw filter curves
     drawAllCurves(filters);
@@ -62,13 +65,12 @@ export function drawEQ(filters, gainVal) {
     drawGrid(eqSvg);
 
     // Draw Gain Line (Dashed)
-    const isLight = document.body.classList.contains("light-mode");
-    const gainLineColor = isLight ? "#1f2937" : "#f3f4f6";
+    const gainLineColor = isLight ? "#4b5563" : "#f3f4f6";
     eqSvg.line(0, gainVal.y, EQMath.WIDTH, gainVal.y)
         .attr({
             stroke: gainLineColor,
             "stroke-dasharray": "5,5",
-            "stroke-opacity": 0.3,
+            "stroke-opacity": isLight ? 0.4 : 0.3,
             "pointer-events": "none"
         }).addClass("gainIndicatorLine");
 
@@ -81,8 +83,8 @@ export function drawEQ(filters, gainVal) {
 
 function drawGainSlider(gainObj) {
     const isLight = document.body.classList.contains("light-mode");
-    const mutedColor = isLight ? "#6b7280" : "#9ca3af";
-    const mainColor = isLight ? "#1f2937" : "#f3f4f6";
+    const mutedColor = isLight ? "#4b5563" : "#9ca3af";
+    const mainColor = isLight ? "#374151" : "#f3f4f6";
 
     const midX = EQMath.GAIN_WIDTH / 2;
     const y0 = EQMath.gainToY(EQMath.MIN_GAIN); // k = -30
@@ -145,8 +147,8 @@ function drawAllCurves(filters) { // re
 
 function drawGrid(svg) {
     const isLight = document.body.classList.contains("light-mode");
-    const labelColor = isLight ? "#4b5563" : "#6b7280";
-    const gridOpacity = isLight ? 0.12 : 0.08;
+    const labelColor = isLight ? "#374151" : "#6b7280";
+    const gridOpacity = isLight ? 0.15 : 0.08;
 
     // Vertical frequency grid (octaves)
     for (let freq = 5; freq < EQMath.MAX_FREQ; freq *= 2) {
@@ -180,8 +182,8 @@ function drawGrid(svg) {
         const isZero = g === 0;
 
         svg.line(-40, y, EQMath.WIDTH, y).attr({
-            stroke: "#9ca3af",
-            "stroke-opacity": isZero ? 0.25 : gridOpacity
+            stroke: isZero && isLight ? "#94a3b8" : "#9ca3af",
+            "stroke-opacity": isZero ? (isLight ? 0.4 : 0.25) : gridOpacity
         });
 
         svg.text(4, y - 2, "" + g).attr({
