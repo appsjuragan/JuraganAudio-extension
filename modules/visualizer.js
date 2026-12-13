@@ -1,15 +1,14 @@
+import * as EQMath from './eq-math.js';
+
 const FFT_CHANNEL_NAME = 'juragan_audio_fft';
 const VISUALIZER_KEY = "SHOW_VISUALIZER";
 const VISUALIZER_STYLE_KEY = "VISUALIZER_STYLE";
 const DEFAULT_VISUALIZER_STYLE = "default";
 
 const SAMPLE_RATE = 48000;
-const WIDTH = 740;
 const HEIGHT = 300;
-const MIN_FREQ = 10;
 
 let fftChannel = null;
-let limiterCallback = null;
 let canvas = null;
 let gl = null;
 let program = null;
@@ -28,25 +27,28 @@ if (typeof localStorage !== "undefined" && localStorage[VISUALIZER_STYLE_KEY]) {
     currentStyle = localStorage[VISUALIZER_STYLE_KEY];
 }
 
-export function init(onLimiterUpdate) {
-    limiterCallback = onLimiterUpdate;
+const HEARTBEAT_MS = 1000;
+
+// The offscreen document only produces data while it keeps hearing this heartbeat.
+function sendHeartbeat() {
+    if (fftChannel) fftChannel.postMessage({ type: 'popupAlive', spectrum: isVisualizerOn() });
+}
+
+// onStatus receives { limiterReduction, sbrActive } with every frame.
+export function init(onStatus) {
     setupGL();
 
     fftChannel = new BroadcastChannel(FFT_CHANNEL_NAME);
     fftChannel.onmessage = (event) => {
-        if (event.data.type === 'fft') {
-            updateVisualizer(event.data);
-            if (event.data.limiterReduction !== undefined && limiterCallback) {
-                limiterCallback(event.data.limiterReduction);
-            }
-        }
+        if (event.data.type !== 'fft') return;
+        if (event.data.fft) updateVisualizer(event.data);
+        else clearCanvas(); // EQ stopped or visualizer off
+        if (onStatus) onStatus(event.data);
     };
 
-    window.addEventListener('unload', () => {
-        if (fftChannel) fftChannel.postMessage({ type: 'stopFFT' });
-    });
-
-    return isVisualizerOn();
+    sendHeartbeat();
+    setInterval(sendHeartbeat, HEARTBEAT_MS);
+    window.addEventListener('pagehide', () => fftChannel.postMessage({ type: 'popupClosed' }));
 }
 
 export function isVisualizerOn() {
@@ -56,17 +58,9 @@ export function isVisualizerOn() {
 export function toggleVisualizer() {
     const newState = !isVisualizerOn();
     localStorage[VISUALIZER_KEY] = newState ? "true" : "false";
-    startOrStopVisualizer();
+    sendHeartbeat();
+    if (!newState) clearCanvas();
     return newState;
-}
-
-export function startOrStopVisualizer() {
-    if (isVisualizerOn()) {
-        if (fftChannel) fftChannel.postMessage({ type: 'startFFT' });
-    } else {
-        if (fftChannel) fftChannel.postMessage({ type: 'stopFFT' });
-        clearCanvas();
-    }
 }
 
 export function getVisualizerStyle() {
@@ -78,16 +72,6 @@ export function setVisualizerStyle(style) {
     currentStyle = style;
     localStorage[VISUALIZER_STYLE_KEY] = style;
     clearCanvas();
-}
-
-function P(e) {
-    const maxFreq = 22050;
-    const clamped = Math.max(MIN_FREQ, Math.min(e, maxFreq));
-    const logMin = Math.log10(MIN_FREQ);
-    const logMax = Math.log10(maxFreq);
-    const logVal = Math.log10(clamped);
-    const t = (logVal - logMin) / (logMax - logMin);
-    return Math.max(0, Math.min(1, t)) * WIDTH;
 }
 
 export function updateVisualizer(data) {
@@ -108,7 +92,8 @@ export function updateVisualizer(data) {
     const midColor = isLight ? "rgba(202, 138, 4, 0.85)" : "rgba(250, 204, 21, 0.35)";
     const bottomColor = isLight ? "rgba(22, 163, 74, 0.85)" : "rgba(34, 197, 94, 0.35)";
 
-    const scaleX = gl.canvas.width / WIDTH;
+    // The EQ graph is drawn 1:1 in CSS pixels, whatever width the canvas is given
+    const scaleX = window.devicePixelRatio || 1;
     const scaleY = gl.canvas.height / HEIGHT;
     const points = buildSpectrumPoints(n, scaleX, scaleY);
     if (points.length < 2) {
@@ -271,8 +256,9 @@ function buildSpectrumPoints(bins, scaleX, scaleY) {
         const freq = (i * SAMPLE_RATE) / (bins.length * 2);
         if (freq <= 0) continue;
 
-        const rawX = P(freq);
-        if (rawX > WIDTH) break;
+        // Same frequency axis as the EQ graph, so peaks line up with the bands
+        const rawX = EQMath.freqToX(freq);
+        if (rawX > EQMath.WIDTH) break;
         const x = rawX * scaleX;
 
         let db = bins[i];

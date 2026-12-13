@@ -1,7 +1,7 @@
 {
    "manifest_version": 3,
    "name": "JuraganAudio: Bass Boost, EQ Any Audio!",
-   "version": "1.0.2",
+   "version": "1.1.0",
    "author": "AppsJuragan inc.",
    "description": "EQ any audio you find on the web, live! Crank the bass, dim the highs, up the vocals: all with JuraganAudio!",
    "short_name": "JuraganAudio",
@@ -23,30 +23,12 @@
    "permissions": [
       "activeTab",
       "tabCapture",
-      "tabs",
       "storage",
       "offscreen"
-   ],
-   "web_accessible_resources": [
-      {
-         "resources": [
-            "worklet/audio-processor.js",
-            "worklet/juragan_audio_dsp.js",
-            "worklet/juragan_audio_dsp_bg.wasm",
-            "worklet/polyfill.js",
-            "worklet/modules/filters.js",
-            "worklet/modules/fft.js",
-            "worklet/modules/dynamics.js",
-            "worklet/modules/sbr.js"
-         ],
-         "matches": [
-            "<all_urls>"
-         ]
-      }
    ],
    "content_security_policy": {
       "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
    },
-   "minimum_chrome_version": "109",
+   "minimum_chrome_version": "116",
    "update_url": "https://clients2.google.com/service/update2/crx"
 }

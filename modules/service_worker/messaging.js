@@ -1,69 +1,92 @@
-import { state, PRESETS_PREFIX, K } from './state.js';
+import { state, PRESETS_PREFIX } from './state.js';
+import {
+    QUALITY_Q_SCALE, MAX_IMPORTED_PRESETS, filterTypeForIndex, cleanPreset, cleanPresetName
+} from '../shared/config.js';
+
+// sendMessage rejects when no other extension page is open; that is not an error here.
+export function send(message) {
+    return chrome.runtime.sendMessage(message).catch(() => { });
+}
+
+// Shows a toast in the popup, if it is open.
+export function notify(message) {
+    send({ type: "notice", message });
+}
 
 export async function sendFullStatus() {
-    const tabs = await chrome.tabs.query({});
-    const activeStreamTabs = tabs.filter(t => state.activeStreams.includes(t.id));
+    // If Chrome closed the offscreen document, its streams are gone too.
+    if (state.streams.length && !(await chrome.offscreen.hasDocument())) state.streams = [];
 
-    // Send to popup
-    const filters = state.filters.map((f, i) => ({
-        frequency: f.f,
-        gain: f.g,
-        type: (i === 0) ? "lowshelf" : (i === K - 1) ? "highshelf" : "peaking",
-        q: f.q
-    }));
-    chrome.runtime.sendMessage({
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const current = activeTab && state.streams.find(s => s.id === activeTab.id);
+    if (current && activeTab.title) current.title = activeTab.title;
+
+    send({
         type: "sendWorkspaceStatus",
-        eqFilters: filters,
-        streams: activeStreamTabs,
+        eqFilters: state.filters.map((f, i) => ({ frequency: f.f, gain: f.g, q: f.q, type: filterTypeForIndex(i) })),
+        streams: state.streams,
         gain: state.gain,
         qualityMode: state.qualityMode,
+        qScale: QUALITY_Q_SCALE[state.qualityMode],
         sbrOptions: state.sbrOptions,
         limiterOptions: state.limiterOptions,
+        stereoOptions: state.stereoOptions,
+        autoHeadroom: state.autoHeadroom,
+        bypass: state.bypass,
         visualizerFps: state.visualizerFps,
         presets: state.presets
     });
+    send({ type: "sendCurrentTabStatus", streaming: Boolean(current) });
+}
 
-    // Also current tab status
-    const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (activeTabs.length) {
-        chrome.runtime.sendMessage({
-            type: "sendCurrentTabStatus",
-            streaming: state.activeStreams.includes(activeTabs[0].id)
-        });
+async function storePresets(presets) {
+    const items = {};
+    for (const name in presets) items[PRESETS_PREFIX + name] = presets[name];
+    try {
+        await chrome.storage.sync.set(items);
+    } catch (e) {
+        notify("Could not save: " + e.message); // e.g. sync storage quota reached
+        return false;
     }
-
-    // Presets
-    chrome.runtime.sendMessage({ type: "sendPresets", presets: state.presets });
+    Object.assign(state.presets, presets);
+    return true;
 }
 
 export async function handleSavePreset(msg) {
-    const presetData = {
+    const name = cleanPresetName(msg.preset);
+    if (!name) return;
+    const preset = {
         frequencies: state.filters.map(f => f.f),
         gains: state.filters.map(f => f.g),
         qs: state.filters.map(f => f.q),
-        gain: state.gain // Save master gain
+        gain: state.gain
     };
-
-    const saveObj = {};
-    saveObj[PRESETS_PREFIX + msg.preset] = presetData;
-    await chrome.storage.sync.set(saveObj);
-    state.presets[msg.preset] = presetData;
+    if (await storePresets({ [name]: preset })) notify("Preset '" + name + "' saved.");
     sendFullStatus();
 }
 
 export async function handleDeletePreset(msg) {
-    await chrome.storage.sync.remove(PRESETS_PREFIX + msg.preset);
-    delete state.presets[msg.preset];
+    const name = cleanPresetName(msg.preset);
+    await chrome.storage.sync.remove(PRESETS_PREFIX + name);
+    delete state.presets[name];
     sendFullStatus();
 }
 
+// Imported files are untrusted: every preset is validated and clamped before it is stored.
 export async function handleImportPresets(msg) {
-    const presets = msg.presets;
-    const saveObj = {};
-    for (let key in presets) {
-        saveObj[PRESETS_PREFIX + key] = presets[key];
-        state.presets[key] = presets[key];
+    const accepted = {};
+    let count = 0;
+    for (const key of Object.keys(msg.presets || {})) {
+        const name = cleanPresetName(key);
+        const preset = cleanPreset(msg.presets[key]);
+        if (!name || !preset) continue;
+        accepted[name] = preset;
+        if (++count >= MAX_IMPORTED_PRESETS) break;
     }
-    await chrome.storage.sync.set(saveObj);
+    if (count === 0) {
+        notify("No valid presets found in that file.");
+        return;
+    }
+    if (await storePresets(accepted)) notify(count + (count === 1 ? " preset imported." : " presets imported."));
     sendFullStatus();
 }

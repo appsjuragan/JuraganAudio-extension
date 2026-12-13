@@ -1,160 +1,163 @@
-// Service Worker for JuraganAudio Toolkit (Manifest V3) with Quality Modes
+// Service worker (Manifest V3): owns the settings, persists them and drives the offscreen audio engine.
 
-import { state, initState, K, z, H, PRESETS_PREFIX } from './modules/service_worker/state.js';
-import { ensureOffscreen, resetOffscreen } from './modules/service_worker/offscreen.js';
-import { sendFullStatus, handleSavePreset, handleDeletePreset, handleImportPresets } from './modules/service_worker/messaging.js';
+import { state, initState, saveEq, saveSession, cleanVisualizerFps } from './modules/service_worker/state.js';
+import { ensureOffscreen, resetOffscreen, sendToOffscreen, pushDspState } from './modules/service_worker/offscreen.js';
+import {
+    sendFullStatus, notify, handleSavePreset, handleDeletePreset, handleImportPresets
+} from './modules/service_worker/messaging.js';
+import {
+    BAND_COUNT, QUALITY_Q_SCALE, cleanFilter, cleanMasterGain, cleanPreset,
+    cleanSbrOptions, cleanLimiterOptions, cleanStereoOptions, defaultFilters
+} from './modules/shared/config.js';
 
-// Message Listener
-chrome.runtime.onMessage.addListener(async (msg, sender, sendResponse) => {
-    // Offscreen to SW updates
-    if (msg.type === "streamStarted") {
-        if (!state.activeStreams.includes(msg.tabId)) {
-            state.activeStreams.push(msg.tabId);
-        }
-        sendFullStatus();
-        return;
-    }
-    if (msg.type === "streamEnded") {
-        state.activeStreams = state.activeStreams.filter(id => id !== msg.tabId);
-        sendFullStatus();
-        return;
-    }
+const MAX_TITLE_LENGTH = 200;
 
-    // Capture tab specific enrichment
-    if (msg.type === 'eqTab' && msg.on === false && !msg.tabId) {
-        chrome.tabs.query({ active: true, currentWindow: true }).then(tabs => {
-            if (tabs.length) {
-                msg.tabId = tabs[0].id;
-                ensureOffscreen().then(() => chrome.runtime.sendMessage(msg));
+function isBandIndex(index) {
+    return Number.isInteger(index) && index >= 0 && index < BAND_COUNT;
+}
+
+function isStreaming(tabId) {
+    return state.streams.some(s => s.id === tabId);
+}
+
+function removeStream(tabId) {
+    state.streams = state.streams.filter(s => s.id !== tabId);
+    saveSession();
+    sendFullStatus();
+}
+
+// Saves a setting, pushes it to the audio engine and refreshes the popup.
+function applySetting(storageItems) {
+    if (storageItems) chrome.storage.local.set(storageItems);
+    pushDspState();
+    sendFullStatus();
+}
+
+function applyEq(filters, gain) {
+    state.filters = filters;
+    state.gain = gain;
+    saveEq();
+    applySetting();
+}
+
+const handlers = {
+    // --- From the offscreen document ---
+    streamStarted: () => sendFullStatus(),
+    streamEnded: (msg) => removeStream(msg.tabId),
+    captureError(msg) {
+        removeStream(msg.tabId);
+        notify("Could not capture this tab: " + msg.error);
+    },
+
+    // --- From the popup ---
+    async eqTab(msg) {
+        if (msg.on === false) {
+            let tabId = msg.tabId;
+            if (!Number.isInteger(tabId)) {
+                const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+                tabId = activeTab?.id;
             }
-        });
-        return;
-    }
-
-    // Messages that require AudioContext/TabCapture must go to offscreen
-    const offscreenMessages = [
-        'eqTab',
-        'modifyFilter',
-        'modifyGain',
-        'resetFilters',
-        'resetFilter',
-        'preset',
-        'setQualityMode',
-        'setSbrOptions',
-        'setLimiterOptions',
-        'setVisualizerFps'
-    ];
-
-    if (offscreenMessages.includes(msg.type)) {
-        // Track local state changes for persistence
-        if (msg.type === 'modifyFilter') {
-            state.filters[msg.index] = { f: msg.frequency, g: msg.gain, q: msg.q };
-            chrome.storage.local.set({ ["filter" + msg.index]: JSON.stringify(state.filters[msg.index]) });
-        } else if (msg.type === 'modifyGain') {
-            state.gain = msg.gain;
-            chrome.storage.local.set({ "GAIN": JSON.stringify(state.gain) });
-        } else if (msg.type === 'resetFilters') {
-            state.gain = 1;
-            state.filters = z.map((f, i) => ({ f: f, g: 0, q: H[i] }));
-            const saveObj = { "GAIN": JSON.stringify(1) };
-            for (let j = 0; j < K; j++) saveObj["filter" + j] = JSON.stringify(state.filters[j]);
-            chrome.storage.local.set(saveObj);
-        } else if (msg.type === 'setQualityMode') {
-            state.qualityMode = msg.mode;
-            chrome.storage.local.set({ "QUALITY_MODE": msg.mode });
-        } else if (msg.type === 'setSbrOptions') {
-            state.sbrOptions = msg.options;
-            chrome.storage.local.set({ "SBR_OPTIONS": JSON.stringify(state.sbrOptions) });
-        } else if (msg.type === 'setLimiterOptions') {
-            state.limiterOptions = msg.options;
-            chrome.storage.local.set({ "LIMITER_OPTIONS": JSON.stringify(state.limiterOptions) });
-        } else if (msg.type === 'setVisualizerFps') {
-            state.visualizerFps = msg.fps;
-            chrome.storage.local.set({ "VISUALIZER_FPS": msg.fps });
-        } else if (msg.type === 'preset') {
-            // Handle preset application
-            if (msg.preset === 'bassBoost') {
-                // Bass boost preset - update local state (Legacy)
-                const bassBoostGains = [12, 10, 8, 4, 0, 0, 0, 0, 0, 0, 0];
-                state.filters = z.map((f, i) => ({ f: f, g: bassBoostGains[i], q: H[i] }));
-                state.gain = 1;
-                const saveObj = { "GAIN": JSON.stringify(1) };
-                for (let j = 0; j < K; j++) saveObj["filter" + j] = JSON.stringify(state.filters[j]);
-                chrome.storage.local.set(saveObj);
-            } else {
-                // Check if data provided in message OR found in state
-                const presetData = msg.presetData || state.presets[msg.preset];
-
-                if (presetData) {
-                    // Update local state
-                    state.filters = z.map((f, i) => ({
-                        f: presetData.frequencies[i] || f,
-                        g: presetData.gains[i] || 0,
-                        q: presetData.qs[i] || H[i]
-                    }));
-                    state.gain = (presetData.gain !== undefined) ? presetData.gain : 1;
-                    const saveObj = { "GAIN": JSON.stringify(state.gain) };
-                    for (let j = 0; j < K; j++) saveObj["filter" + j] = JSON.stringify(state.filters[j]);
-                    chrome.storage.local.set(saveObj);
-                }
-            }
+            if (Number.isInteger(tabId)) sendToOffscreen({ type: 'stopStream', tabId });
+            return;
         }
+        if (typeof msg.streamId !== 'string' || !Number.isInteger(msg.tabId)) return;
 
-        ensureOffscreen().then(() => {
-            chrome.runtime.sendMessage(msg);
-        });
-
-        // Send updated status to popup for immediate UI refresh
-        if (['resetFilters', 'setQualityMode', 'preset', 'setSbrOptions', 'setLimiterOptions', 'setVisualizerFps'].includes(msg.type)) {
-            sendFullStatus();
-        }
-        return;
-    }
-
-    if (msg.type === 'savePreset') {
-        handleSavePreset(msg);
-    } else if (msg.type === 'deletePreset') {
-        handleDeletePreset(msg);
-    } else if (msg.type === 'importPresets') {
-        handleImportPresets(msg);
-    } else if (msg.type === 'isTabStreaming') {
-        // Check if a specific tab is already being EQ'd
-        const isStreaming = state.activeStreams.includes(msg.tabId);
-        sendResponse({ streaming: isStreaming });
-        return true; // Keep channel open for async response
-    } else if (msg.type === 'getFullRefresh' || msg.type === 'onPopupOpen') {
-        ensureOffscreen().then(async () => {
-            await initState();
-            sendFullStatus();
-            chrome.runtime.sendMessage(msg); // Forward wake up
-        });
-    } else if (msg.type === 'fullReset') {
-        // Clear all storage
-        await chrome.storage.local.clear();
-        await chrome.storage.sync.clear();
-
-        // Reset in-memory state
-        await initState();
-
-        // Send reset signals
-        // We might want to explicitly reset filters in audio processor too
-        state.gain = 1;
-        state.activeStreams = [];
-
-        // KILL OFFSCREEN to stop all audio and reset engine
-        await resetOffscreen();
-
-        // Re-initialize default state
         await ensureOffscreen();
-        // Since we killed it, ensureOffscreen creates it and sends message via onComplete or inside logic?
-        // ensureOffscreen calls sendMessage.
-        // We probably also want to sendFullStatus?
-        // Yes, ensureOffscreen logic inside offscreen.js sends initialState.
-        // But we need to sendFullStatus too to update popup if open.
-        // wait... ensureOffscreen sends initialState.
-        // But sendFullStatus sends 'sendWorkspaceStatus' which popup listens to.
-        sendFullStatus(); // Send full status to popup
+        if (isStreaming(msg.tabId)) return;
+        // Title and icon are captured once here, so the broad "tabs" permission is not needed.
+        state.streams.push({
+            id: msg.tabId,
+            title: String(msg.title || 'Tab').slice(0, MAX_TITLE_LENGTH),
+            favIconUrl: /^https?:\/\//.test(msg.favIconUrl) ? msg.favIconUrl : ''
+        });
+        saveSession();
+        await pushDspState();
+        sendToOffscreen({ type: 'startStream', streamId: msg.streamId, tabId: msg.tabId });
+    },
+
+    modifyFilter(msg) {
+        if (!isBandIndex(msg.index)) return;
+        state.filters[msg.index] = cleanFilter({ f: msg.frequency, g: msg.gain, q: msg.q }, msg.index);
+        chrome.storage.local.set({ ["filter" + msg.index]: JSON.stringify(state.filters[msg.index]) });
+        pushDspState(); // No status broadcast: the popup is mid-drag and already shows this value
+    },
+    modifyGain(msg) {
+        state.gain = cleanMasterGain(msg.gain);
+        chrome.storage.local.set({ GAIN: JSON.stringify(state.gain) });
+        pushDspState();
+    },
+    resetFilter(msg) {
+        if (!isBandIndex(msg.index)) return;
+        state.filters[msg.index].g = 0;
+        applySetting({ ["filter" + msg.index]: JSON.stringify(state.filters[msg.index]) });
+    },
+    resetFilters: () => applyEq(defaultFilters(), 1),
+    preset(msg) {
+        // Prefer the stored copy; data sent by the popup is validated like an import.
+        const preset = cleanPreset(state.presets[msg.preset] ?? msg.presetData);
+        if (!preset) return;
+        applyEq(preset.frequencies.map((f, i) => ({ f, g: preset.gains[i], q: preset.qs[i] })), preset.gain);
+    },
+
+    setQualityMode(msg) {
+        if (!Object.hasOwn(QUALITY_Q_SCALE, msg.mode)) return;
+        state.qualityMode = msg.mode;
+        applySetting({ QUALITY_MODE: msg.mode });
+    },
+    setSbrOptions(msg) {
+        state.sbrOptions = cleanSbrOptions(msg.options);
+        applySetting({ SBR_OPTIONS: JSON.stringify(state.sbrOptions) });
+    },
+    setLimiterOptions(msg) {
+        state.limiterOptions = cleanLimiterOptions(msg.options);
+        applySetting({ LIMITER_OPTIONS: JSON.stringify(state.limiterOptions) });
+    },
+    setStereoOptions(msg) {
+        state.stereoOptions = cleanStereoOptions(msg.options);
+        applySetting({ STEREO_OPTIONS: state.stereoOptions });
+    },
+    setAutoHeadroom(msg) {
+        state.autoHeadroom = msg.enabled === true;
+        applySetting({ AUTO_HEADROOM: state.autoHeadroom });
+    },
+    setVisualizerFps(msg) {
+        state.visualizerFps = cleanVisualizerFps(msg.fps);
+        applySetting({ VISUALIZER_FPS: state.visualizerFps });
+    },
+    setBypass(msg) {
+        state.bypass = msg.enabled === true;
+        saveSession();
+        applySetting();
+    },
+
+    savePreset: handleSavePreset,
+    deletePreset: handleDeletePreset,
+    importPresets: handleImportPresets,
+    getFullRefresh: () => sendFullStatus(),
+
+    async fullReset() {
+        await Promise.all([chrome.storage.local.clear(), chrome.storage.sync.clear(), chrome.storage.session.clear()]);
+        await resetOffscreen(); // Stops all audio
+        await initState();
+        sendFullStatus();
+    }
+};
+
+// Messages can arrive before storage has loaded (the worker is restarted often), so all wait on this.
+const ready = initState();
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || !msg || msg.target === 'offscreen') return;
+
+    if (msg.type === 'isTabStreaming') {
+        ready.then(() => sendResponse({ streaming: isStreaming(msg.tabId) }));
+        return true; // Keep the channel open for the async response
+    }
+    if (Object.hasOwn(handlers, msg.type)) {
+        ready.then(() => handlers[msg.type](msg)).catch(e => console.error(msg.type, e));
     }
 });
 
-initState();
+chrome.tabs.onRemoved.addListener((tabId) => {
+    ready.then(() => { if (isStreaming(tabId)) removeStream(tabId); });
+});

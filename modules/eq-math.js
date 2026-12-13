@@ -8,7 +8,7 @@ export const MAX_GAIN = 30;    // u
 export const GAIN_RANGE = 30;  // M (y limit for drag?)
 export const MIN_GAIN = -30;   // k
 
-let sampleRate = 44100; // E
+let sampleRate = 48000; // The audio engine always runs at 48 kHz
 
 export function setSampleRate(rate) {
     sampleRate = rate;
@@ -46,22 +46,18 @@ export function clamp(val, min, max) { // ne(e, t, n)
     return val;
 }
 
-export function dbToGain(db) { // le(e)
-    return Math.pow(10, db / 10); // Actually this looks like db/10 for power? 通常 is db/20 for amplitude but here it is consistent with existing code
+// Amplitude ratio <-> decibels (20 * log10), so the Vol scale shows true dB.
+export function dbToGain(db) {
+    return Math.pow(10, db / 20);
 }
 
-export function gainToDb(gain) { // fe(e)
-    // Protect against NaN/Infinity
+export function gainToDb(gain) {
     if (!gain || gain <= 0) return 0;
-    return 10 * Math.log10(gain);
-} // note: this seems to treat 'gain' as power ratio if 10*log10.  Usually gain factor is 20*log10. 
-// Code says: return Math.pow(10, e / 10); so consistent.
+    return 20 * Math.log10(gain);
+}
 
 export function limitQ(q) { // ie(e)
     if (q < 0.2) return 0.2;
     if (q > 11) return 11;
     return q;
 }
-
-// Helper for power of 4
-function pow4(x) { return Math.pow(x, 4); }

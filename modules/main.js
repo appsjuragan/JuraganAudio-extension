@@ -11,27 +11,14 @@ document.addEventListener("DOMContentLoaded", () => {
     initUI();
     initMessaging();
 
-    // Refresh state
-    chrome.runtime.sendMessage({ type: "onPopupOpen" });
-    chrome.runtime.sendMessage({ type: "getFullRefresh" });
-
-    // NOTE: Don't auto-capture on popup open - wait for user to click "EQ This Tab"
-    // The workspace status message will tell us if we're already streaming
-
-    // Check initial visualizer state
-    Visualizer.init(null);
-    if (Visualizer.isVisualizerOn()) {
-        Visualizer.startOrStopVisualizer();
-    }
+    // Limiter/SBR indicators and the spectrum arrive on the visualizer channel
+    Visualizer.init(updateIndicators);
 
     // EQ Graph callbacks
     EQGraph.init({
         onGainChangeStart: () => { },
         onGainChange: (gain) => {
             chrome.runtime.sendMessage({ type: "modifyGain", gain: gain });
-        },
-        onGainChangeEnd: (gain) => {
-            chrome.runtime.sendMessage({ type: "gainUpdated", gain: gain });
         },
         onFilterChange: (index, freq, gain, q, type) => {
             chrome.runtime.sendMessage({
@@ -42,16 +29,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 q: q
             });
         },
-        onFilterChangeEnd: (index, freq, gain, q, type) => {
-            chrome.runtime.sendMessage({
-                type: "filterUpdated",
-                filterType: type,
-                frequency: freq,
-                gain: gain,
-                q: q
-            });
-        },
-
         onResetFilter: (index) => {
             chrome.runtime.sendMessage({ type: "resetFilter", index: index });
         },
@@ -76,21 +53,8 @@ function initMessaging() {
         if (msg.type === "sendCurrentTabStatus") {
             if (msg.streaming) {
                 uiSetStopEq();
-                if (Visualizer.isVisualizerOn()) {
-                    Visualizer.startOrStopVisualizer();
-                }
             } else {
                 uiSetStartEq();
-            }
-        }
-        else if (msg.type === "fftData") {
-            if (msg.limiterReduction !== undefined) {
-                updateLimiterIndicator(msg.limiterReduction);
-            }
-            if (msg.sbrActive) {
-                document.getElementById('sbrIndicator').classList.add('active');
-            } else {
-                document.getElementById('sbrIndicator').classList.remove('active');
             }
         }
         else if (msg.type === "sendWorkspaceStatus") {
@@ -98,12 +62,8 @@ function initMessaging() {
             updateWorkspace(msg);
             if (msg.qualityMode) updateQualityModeUI(msg.qualityMode);
         }
-        else if (msg.type === "sendSampleRate") {
-            EQGraph.setSampleRate(msg.Fs);
-            console.log("Set sample rate to " + msg.Fs);
-        }
-        else if (msg.type === "wasmError") {
-            showMessage(msg.message || "WASM DSP failed to load.");
+        else if (msg.type === "wasmError" || msg.type === "notice") {
+            showMessage(msg.message);
         }
     });
 }
@@ -141,7 +101,12 @@ function updateWorkspace(data) { // J
         y: EQMath.gainToY(EQMath.gainToDb(gainVal))
     };
 
+    EQGraph.setQScale(data.qScale);
     EQGraph.drawEQ(filters, gainObj);
+
+    const bypassBtn = document.getElementById("bypassButton");
+    bypassBtn.classList.toggle("on", data.bypass === true);
+    bypassBtn.onclick = () => chrome.runtime.sendMessage({ type: "setBypass", enabled: !data.bypass });
 
     // Also update tabs list
     updateTabsList(data.streams || []);
@@ -212,7 +177,7 @@ function updateTabsList(streams) {
         btn.className = "stop-eq-btn";
         btn.textContent = "Stop EQ";
         btn.onclick = () => {
-            chrome.runtime.sendMessage({ type: "disconnectTab", tab: stream });
+            chrome.runtime.sendMessage({ type: "eqTab", on: false, tabId: stream.id });
         };
 
         actions.appendChild(btn);
@@ -237,19 +202,12 @@ function initUI() {
         chrome.runtime.sendMessage({ type: "resetFilters" });
     };
 
-    // Bass Boost
-    document.getElementById("bassBoostButton").onclick = () => {
-        presetInput.value = "";
-        chrome.runtime.sendMessage({ type: "preset", preset: "bassBoost" });
-    };
-
     // Save Preset
     saveBtn.onclick = () => {
         const name = presetInput.value.trim();
         // MAX_PRESETS check removed
         if (name !== "") {
-            chrome.runtime.sendMessage({ type: "savePreset", preset: name });
-            showMessage("Preset '" + name + "' saved.");
+            chrome.runtime.sendMessage({ type: "savePreset", preset: name }); // The service worker confirms
         } else {
             showMessage("Type a name in the Preset Name box, then click Save Preset or press Enter.");
             presetInput.focus();
@@ -290,13 +248,14 @@ function initUI() {
 
     fileInput.onchange = () => {
         for (let i = 0; i < fileInput.files.length; i++) {
-            Presets.importPresets(fileInput.files[i], (presets) => {
-                chrome.runtime.sendMessage({
-                    type: "importPresets",
-                    presets: presets
-                });
-            });
+            Presets.importPresets(fileInput.files[i], (presets, droppedFilters) => {
+                chrome.runtime.sendMessage({ type: "importPresets", presets: presets });
+                if (droppedFilters > 0) {
+                    showMessage(droppedFilters + " filter(s) did not fit the 11 bands and were skipped.");
+                }
+            }, showMessage);
         }
+        fileInput.value = ""; // Allow importing the same file again
     };
 
     // Visualizer Toggle
@@ -373,30 +332,13 @@ function updateQualityModeUI(mode) {
     qualitySelect.className = mode;
 }
 
-function updateLimiterIndicator(reduction) {
-    const el = document.getElementById("limiterIndicator");
-    if (!el) return;
-
-    if (reduction < 0.99) { // Or reduction < -0.5 dB? Original had two logics!
-        // Line 123: if (reduction < 0.99)
-        // Line 186: if (reduction < -0.5)
-        // The one attached to window.updateLimiterIndicator (line 184) uses -0.5 (dB).
-        // The one attached to window.updateLimiterIndicator (line 117) uses 0.99 (linear).
-        // `visualizer.js` calls callback with `limiterReduction`.
-        // The FFT data likely sends reduction in dB because `audio-processor.js` (if standard) sends dB optionally.
-        // But original code at line 184 comments: "reduction is negative dB".
-
-        // I will assume dB.
-        if (reduction < -0.5) {
-            el.classList.add("active");
-            el.title = "Limiter active: " + reduction.toFixed(1) + " dB reduction";
-        } else {
-            el.classList.remove("active");
-            el.title = "Limiter idle";
-        }
-    } else {
-        el.classList.remove("active");
-    }
+// status: { limiterReduction (negative dB), sbrActive }
+function updateIndicators(status) {
+    const limiter = document.getElementById("limiterIndicator");
+    const limiting = status.limiterReduction < -0.5;
+    limiter.classList.toggle("active", limiting);
+    limiter.title = limiting ? "Limiter active: " + status.limiterReduction.toFixed(1) + " dB reduction" : "Limiter idle";
+    document.getElementById("sbrIndicator").classList.toggle("active", status.sbrActive === true);
 }
 
 function showMessage(msg) { // a(e)
@@ -414,7 +356,8 @@ function setupTabCapture() { // a()
     // Check if tab is already streaming first to avoid duplicate capture errors
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (!tabs || !tabs[0]) return;
-        const currentTabId = tabs[0].id;
+        const currentTab = tabs[0];
+        const currentTabId = currentTab.id;
 
         // First check if this tab is already being EQ'd
         chrome.runtime.sendMessage({ type: "isTabStreaming", tabId: currentTabId }, (response) => {
@@ -430,14 +373,16 @@ function setupTabCapture() { // a()
             // Not streaming yet, get stream ID
             chrome.tabCapture.getMediaStreamId({ targetTabId: currentTabId }, (streamId) => {
                 if (chrome.runtime.lastError) {
-                    console.error("Error getting stream ID:", chrome.runtime.lastError.message);
+                    showMessage("Cannot EQ this tab: " + chrome.runtime.lastError.message);
                     return;
                 }
                 chrome.runtime.sendMessage({
                     type: "eqTab",
                     on: true,
                     streamId: streamId,
-                    tabId: currentTabId
+                    tabId: currentTabId,
+                    title: currentTab.title,
+                    favIconUrl: currentTab.favIconUrl
                 });
             });
         });
@@ -490,6 +435,10 @@ function initSettingsUI() {
     const limiterRmsTimeValue = document.getElementById("limiterRmsTimeValue");
     const vizFps = document.getElementById("visualizerFps");
     const vizFpsValue = document.getElementById("visualizerFpsValue");
+    const autoHeadroom = document.getElementById("autoHeadroomToggle");
+    const stereoMono = document.getElementById("stereoMono");
+    const stereoWidth = document.getElementById("stereoWidth");
+    const stereoBalance = document.getElementById("stereoBalance");
 
     // Open Modal
     toggleBtn.onclick = () => modal.classList.add("show");
@@ -514,6 +463,7 @@ function initSettingsUI() {
     limiterLookahead.oninput = () => limiterLookaheadValue.textContent = limiterLookahead.value + "ms";
     limiterRmsTime.oninput = () => limiterRmsTimeValue.textContent = limiterRmsTime.value + "ms";
     vizFps.oninput = () => vizFpsValue.textContent = vizFps.value + " fps";
+    stereoWidth.oninput = stereoBalance.oninput = updateStereoLabels;
 
     // OK Button - Save and Close
     okBtn.onclick = () => {
@@ -544,6 +494,16 @@ function initSettingsUI() {
             fps: parseInt(vizFps.value)
         });
 
+        chrome.runtime.sendMessage({ type: "setAutoHeadroom", enabled: autoHeadroom.checked });
+        chrome.runtime.sendMessage({
+            type: "setStereoOptions",
+            options: {
+                mono: stereoMono.checked,
+                width: parseFloat(stereoWidth.value) / 100,
+                balance: parseFloat(stereoBalance.value) / 100
+            }
+        });
+
         modal.classList.remove("show");
         showMessage("Settings saved.");
     };
@@ -555,8 +515,8 @@ function initSettingsUI() {
         sbrGainValue.textContent = "1db";
 
         limiterToggle.checked = true;
-        limiterAttack.value = 100;
-        limiterAttackValue.textContent = "100ms";
+        limiterAttack.value = 10;
+        limiterAttackValue.textContent = "10ms";
         limiterThreshold.value = 0.95;
         limiterThresholdValue.textContent = "0.95";
         limiterKnee.value = 0.05;
@@ -569,6 +529,12 @@ function initSettingsUI() {
 
         vizFps.value = 30;
         vizFpsValue.textContent = "30 fps";
+
+        autoHeadroom.checked = false;
+        stereoMono.checked = false;
+        stereoWidth.value = 100;
+        stereoBalance.value = 0;
+        updateStereoLabels();
     };
 
     // Full Reset
@@ -587,8 +553,22 @@ function initSettingsUI() {
     }
 }
 
+function updateStereoLabels() {
+    const balance = parseInt(document.getElementById("stereoBalance").value);
+    document.getElementById("stereoWidthValue").textContent = document.getElementById("stereoWidth").value + "%";
+    document.getElementById("stereoBalanceValue").textContent =
+        balance === 0 ? "C" : (balance < 0 ? "L " : "R ") + Math.abs(balance);
+}
+
 // Hook into existing updateWorkspace
 function updateSettingsUI(data) {
+    document.getElementById("autoHeadroomToggle").checked = data.autoHeadroom === true;
+    if (data.stereoOptions) {
+        document.getElementById("stereoMono").checked = data.stereoOptions.mono;
+        document.getElementById("stereoWidth").value = Math.round(data.stereoOptions.width * 100);
+        document.getElementById("stereoBalance").value = Math.round(data.stereoOptions.balance * 100);
+        updateStereoLabels();
+    }
     if (data.sbrOptions) {
         document.getElementById("sbrToggle").checked = data.sbrOptions.enabled;
         document.getElementById("sbrGain").value = data.sbrOptions.gain;

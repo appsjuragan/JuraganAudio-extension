@@ -1,10 +1,11 @@
 
 import * as EQMath from './eq-math.js';
+import { biquadCoefficients, magnitudeDb } from '../worklet/modules/biquad.js';
 
 let eqSvg = null;
 let gainSvg = null;
 let filterLines = {};
-let sampleRate = 44100;
+let qScale = 1; // Quality-mode sharpening, so the curve matches the audio
 
 // Callbacks for message passing
 let onGainChangeStart = null;
@@ -28,9 +29,8 @@ export function init(callbacks) {
 }
 
 
-export function setSampleRate(rate) {
-    sampleRate = rate;
-    EQMath.setSampleRate(rate);
+export function setQScale(scale) {
+    qScale = scale || 1;
 }
 
 export function drawEQ(filters, gainVal) {
@@ -330,109 +330,18 @@ function getElementPos(el) { // v
 }
 
 
-// The complex math for updating curves (d function)
-function updateFilterCurve(svg, filter, index) { // d
-    // filter has: frequency, q, gain, t (type)
+// Draws one band's response from the same biquad coefficients the audio engine uses.
+function updateFilterCurve(svg, filter, index) {
+    const i = filter.gain; // dB
+    const h = filter.t === "peaking" ? "#818cf8" : "#22d3ee";
+    const fs = EQMath.getSampleRate();
+    const coefficients = biquadCoefficients(filter.t, filter.frequency, filter.q * qScale, i, fs);
 
-    const r = filter.frequency;
-    const a = filter.q;
-    const i = filter.gain; // in dB
-    const E = sampleRate; // use module-scoped sampleRate
-
-    // Math logic from original `d` function
-    const o = Math.tan((Math.PI * r) / E);
-    let s, u = 0, l = 0, f_val = 0, v = 0, d = 0;
-
-    // i is gain in dB.
-    // c variable in d function: var c = Math.pow(10, Math.abs(i) / 20);
-    const c_val = Math.pow(10, Math.abs(i) / 20);
-
-    let h = "#9ca3af"; // color
-
-    if (filter.t === "peaking") {
-        h = "#818cf8"; // w -> Primary
-        if (i >= 0) {
-            s = 1 / (1 + (1 / a) * o + o * o);
-            u = (1 + (c_val / a) * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - (c_val / a) * o + o * o) * s;
-            v = l;
-            d = (1 - (1 / a) * o + o * o) * s;
-        } else {
-            s = 1 / (1 + (c_val / a) * o + o * o);
-            u = (1 + (1 / a) * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - (1 / a) * o + o * o) * s;
-            v = l;
-            d = (1 - (c_val / a) * o + o * o) * s;
-        }
-    } else if (filter.t === "highshelf") {
-        h = "#22d3ee"; // b -> Accent
-        // ... (copy math)
-        const sqrt2 = Math.SQRT2;
-        const sqrt2c = Math.sqrt(2 * c_val);
-
-        if (i >= 0) {
-            s = 1 / (1 + sqrt2 * o + o * o);
-            u = (c_val + sqrt2c * o + o * o) * s;
-            l = 2 * (o * o - c_val) * s;
-            f_val = (c_val - sqrt2c * o + o * o) * s;
-            v = 2 * (o * o - 1) * s;
-            d = (1 - sqrt2 * o + o * o) * s;
-        } else {
-            s = 1 / (c_val + sqrt2c * o + o * o);
-            u = (1 + sqrt2 * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - sqrt2 * o + o * o) * s;
-            v = 2 * (o * o - c_val) * s;
-            d = (c_val - sqrt2c * o + o * o) * s;
-        }
-    } else if (filter.t === "lowshelf") {
-        h = "#22d3ee"; // b -> Accent
-        const sqrt2 = Math.SQRT2;
-        const sqrt2c = Math.sqrt(2 * c_val);
-
-        if (i >= 0) {
-            s = 1 / (1 + sqrt2 * o + o * o);
-            u = (1 + sqrt2c * o + c_val * o * o) * s;
-            l = 2 * (c_val * o * o - 1) * s;
-            f_val = (1 - sqrt2c * o + c_val * o * o) * s;
-            v = 2 * (o * o - 1) * s;
-            d = (1 - sqrt2 * o + o * o) * s;
-        } else {
-            s = 1 / (1 + sqrt2c * o + c_val * o * o);
-            u = (1 + sqrt2 * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - sqrt2 * o + o * o) * s;
-            v = 2 * (c_val * o * o - 1) * s;
-            d = (1 - sqrt2c * o + c_val * o * o) * s;
-        }
-    }
-
-    // Calculate curve points
-    let points = [];
-    const T = EQMath.WIDTH;
+    const points = [];
     const B = EQMath.HEIGHT;
-
-    for (let g = 0; g < T; g += 2) {
-        const p = Math.pow(g / T, 4) * Math.PI; // L(g/T) * PI
-        const yVal = Math.pow(Math.sin(p / 2), 2);
-
-        // Complex formula from original code
-        let M = Math.log(
-            (Math.pow(u + l + f_val, 2) - 4 * (u * l + 4 * u * f_val + l * f_val) * yVal + 16 * u * f_val * yVal * yVal) /
-            (Math.pow(1 + v + d, 2) - 4 * (v + 4 * d + v * d) * yVal + 16 * d * yVal * yVal)
-        );
-
-        M = (M * 10) / Math.LN10; // Convert to dB?  10 * log10(...)
-        M = EQMath.gainToY(M);
-
-        if (M === -Infinity) {
-            M = B - 1;
-        }
-
-        if (Math.abs(M - B / 2) > 1) { // Optimization?
-            // Use concat for flattening [x, y]
+    for (let g = 2; g < EQMath.WIDTH; g += 2) {
+        const M = EQMath.gainToY(magnitudeDb(coefficients, EQMath.xToFreq(g), fs));
+        if (Math.abs(M - B / 2) > 1) { // Skip the flat part of the curve
             points.push(g);
             points.push(M);
         }
