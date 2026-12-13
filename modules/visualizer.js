@@ -1,12 +1,12 @@
-import * as EQMath from './eq-math.js';
-
 const FFT_CHANNEL_NAME = 'juragan_audio_fft';
 const VISUALIZER_KEY = "SHOW_VISUALIZER";
 const VISUALIZER_STYLE_KEY = "VISUALIZER_STYLE";
 const DEFAULT_VISUALIZER_STYLE = "default";
 
 const SAMPLE_RATE = 48000;
+const WIDTH = 740;
 const HEIGHT = 300;
+const MIN_FREQ = 10;
 
 let fftChannel = null;
 let canvas = null;
@@ -74,6 +74,17 @@ export function setVisualizerStyle(style) {
     clearCanvas();
 }
 
+// Log frequency axis that fills the whole canvas width from the left edge
+function P(e) {
+    const maxFreq = 22050;
+    const clamped = Math.max(MIN_FREQ, Math.min(e, maxFreq));
+    const logMin = Math.log10(MIN_FREQ);
+    const logMax = Math.log10(maxFreq);
+    const logVal = Math.log10(clamped);
+    const t = (logVal - logMin) / (logMax - logMin);
+    return Math.max(0, Math.min(1, t)) * WIDTH;
+}
+
 export function updateVisualizer(data) {
     if (!isVisualizerOn()) return;
 
@@ -92,8 +103,7 @@ export function updateVisualizer(data) {
     const midColor = isLight ? "rgba(202, 138, 4, 0.85)" : "rgba(250, 204, 21, 0.35)";
     const bottomColor = isLight ? "rgba(22, 163, 74, 0.85)" : "rgba(34, 197, 94, 0.35)";
 
-    // The EQ graph is drawn 1:1 in CSS pixels, whatever width the canvas is given
-    const scaleX = window.devicePixelRatio || 1;
+    const scaleX = gl.canvas.width / WIDTH;
     const scaleY = gl.canvas.height / HEIGHT;
     const points = buildSpectrumPoints(n, scaleX, scaleY);
     if (points.length < 2) {
@@ -256,9 +266,8 @@ function buildSpectrumPoints(bins, scaleX, scaleY) {
         const freq = (i * SAMPLE_RATE) / (bins.length * 2);
         if (freq <= 0) continue;
 
-        // Same frequency axis as the EQ graph, so peaks line up with the bands
-        const rawX = EQMath.freqToX(freq);
-        if (rawX > EQMath.WIDTH) break;
+        const rawX = P(freq);
+        if (rawX > WIDTH) break;
         const x = rawX * scaleX;
 
         let db = bins[i];

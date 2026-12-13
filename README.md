@@ -84,7 +84,7 @@ Missing that high-end sparkle? Our SBR technology intelligently reconstructs hig
 - Capture survives long pauses (the offscreen document is no longer closed after 30 s of silence).
 - Every popup message was handled twice by the audio engine; it is now handled once.
 - "Stop EQ" in the Active Tabs list, double-click reset of a band, and the Visualizer FPS setting now work.
-- The EQ curve is drawn from the same filter maths as the audio, and the spectrum lines up with the EQ bands.
+- The EQ curve is drawn from the same filter maths as the audio.
 - The Vol scale shows true decibels (20·log10).
 - The JS fallback engine works when WASM cannot load.
 - Default limiter attack is 10 ms (100 ms let loud peaks through).
