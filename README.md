@@ -89,6 +89,9 @@ Missing that high-end sparkle? Our SBR technology intelligently reconstructs hig
 - The JS fallback engine works when WASM cannot load.
 - Default limiter attack is 10 ms (100 ms let loud peaks through).
 
+**New visualizers**
+- Mirror Mountain, LED Blocks, Neon Glow, Radial and Peak Hold (11 styles in total).
+
 **Faster**
 - No FFT and no memory allocation on the audio thread; spectrum data is sent as binary, only while the popup is open.
 - The offscreen audio document is created only when a tab is equalized.
