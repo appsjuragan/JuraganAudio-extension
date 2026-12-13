@@ -1,12 +1,12 @@
-import * as EQMath from './eq-math.js';
-
 const FFT_CHANNEL_NAME = 'juragan_audio_fft';
 const VISUALIZER_KEY = "SHOW_VISUALIZER";
 const VISUALIZER_STYLE_KEY = "VISUALIZER_STYLE";
 const DEFAULT_VISUALIZER_STYLE = "default";
 
 const SAMPLE_RATE = 48000;
+const WIDTH = 740;
 const HEIGHT = 300;
+const MIN_FREQ = 10;
 
 let fftChannel = null;
 let canvas = null;
@@ -22,6 +22,7 @@ let uniformPointSize = null;
 let lastCanvasWidth = 0;
 let lastCanvasHeight = 0;
 let currentStyle = DEFAULT_VISUALIZER_STYLE;
+let peakCaps = null; // Falling peak markers of the "peak-hold" style, one y per point
 
 if (typeof localStorage !== "undefined" && localStorage[VISUALIZER_STYLE_KEY]) {
     currentStyle = localStorage[VISUALIZER_STYLE_KEY];
@@ -70,8 +71,20 @@ export function getVisualizerStyle() {
 export function setVisualizerStyle(style) {
     if (!style) return;
     currentStyle = style;
+    peakCaps = null;
     localStorage[VISUALIZER_STYLE_KEY] = style;
     clearCanvas();
+}
+
+// Log frequency axis that fills the whole canvas width from the left edge
+function P(e) {
+    const maxFreq = 22050;
+    const clamped = Math.max(MIN_FREQ, Math.min(e, maxFreq));
+    const logMin = Math.log10(MIN_FREQ);
+    const logMax = Math.log10(maxFreq);
+    const logVal = Math.log10(clamped);
+    const t = (logVal - logMin) / (logMax - logMin);
+    return Math.max(0, Math.min(1, t)) * WIDTH;
 }
 
 export function updateVisualizer(data) {
@@ -92,8 +105,7 @@ export function updateVisualizer(data) {
     const midColor = isLight ? "rgba(202, 138, 4, 0.85)" : "rgba(250, 204, 21, 0.35)";
     const bottomColor = isLight ? "rgba(22, 163, 74, 0.85)" : "rgba(34, 197, 94, 0.35)";
 
-    // The EQ graph is drawn 1:1 in CSS pixels, whatever width the canvas is given
-    const scaleX = window.devicePixelRatio || 1;
+    const scaleX = gl.canvas.width / WIDTH;
     const scaleY = gl.canvas.height / HEIGHT;
     const points = buildSpectrumPoints(n, scaleX, scaleY);
     if (points.length < 2) {
@@ -132,6 +144,46 @@ export function updateVisualizer(data) {
             gl.uniform1f(uniformPointSize, 1);
             setColorUniforms(topColor, midColor, bottomColor);
             drawWithMode(buildMountainArray(points, baseY), gl.TRIANGLE_STRIP);
+            break;
+        }
+        case "mirror-mountain": {
+            gl.uniform1f(uniformPointSize, 1);
+            setColorUniforms(topColor, midColor, bottomColor);
+            drawWithMode(buildMirrorBarsArray(points, baseY / 2), gl.TRIANGLE_STRIP);
+            break;
+        }
+        case "led-blocks": {
+            gl.uniform1f(uniformPointSize, 1);
+            setColorUniforms(topColor, midColor, bottomColor);
+            drawWithMode(buildBlocksArray(points, baseY, gl.canvas.width, scaleY), gl.TRIANGLES);
+            break;
+        }
+        case "neon": {
+            const line = buildLineArray(points);
+            // Wide, faint point sprites under the line read as a glow
+            for (const [size, alpha] of [[14, 0.05], [8, 0.1], [4, 0.2]]) {
+                gl.uniform1f(uniformPointSize, size * scaleY);
+                setColorUniforms(`rgba(244, 114, 182, ${alpha})`, `rgba(168, 85, 247, ${alpha})`, `rgba(34, 211, 238, ${alpha})`);
+                drawWithMode(line, gl.POINTS);
+            }
+            gl.uniform1f(uniformPointSize, 1);
+            setColorUniforms("#f9a8d4", "#c4b5fd", "#67e8f9");
+            drawWithMode(line, gl.LINE_STRIP);
+            break;
+        }
+        case "radial": {
+            gl.uniform1f(uniformPointSize, 1);
+            setColorUniforms(topColor, midColor, bottomColor);
+            drawWithMode(buildRadialArray(points, gl.canvas.width / 2, baseY / 2, baseY), gl.LINES);
+            break;
+        }
+        case "peak-hold": {
+            gl.uniform1f(uniformPointSize, 1);
+            setColorUniforms(topColor, midColor, bottomColor);
+            drawWithMode(buildBarsArray(points, baseY), gl.LINES);
+            gl.uniform1f(uniformPointSize, 3 * scaleY);
+            setColorUniforms("#ffffff", "#ffffff", "#ffffff");
+            drawWithMode(buildPeakCapsArray(points, scaleY), gl.POINTS);
             break;
         }
         case "fancy-line": {
@@ -256,9 +308,8 @@ function buildSpectrumPoints(bins, scaleX, scaleY) {
         const freq = (i * SAMPLE_RATE) / (bins.length * 2);
         if (freq <= 0) continue;
 
-        // Same frequency axis as the EQ graph, so peaks line up with the bands
-        const rawX = EQMath.freqToX(freq);
-        if (rawX > EQMath.WIDTH) break;
+        const rawX = P(freq);
+        if (rawX > WIDTH) break;
         const x = rawX * scaleX;
 
         let db = bins[i];
@@ -334,6 +385,76 @@ function buildMountainArray(points, baseY) {
         flat[offset + 1] = baseY;
         flat[offset + 2] = points[i].x;
         flat[offset + 3] = points[i].y;
+    }
+    return flat;
+}
+
+const BLOCK_COLUMNS = 48;
+const BLOCK_HEIGHT = 8;
+const BLOCK_GAP = 2;
+
+// LED-meter look: wide columns built from stacked segments (two triangles each).
+function buildBlocksArray(points, baseY, canvasWidth, scale) {
+    const columnWidth = canvasWidth / BLOCK_COLUMNS;
+    const levels = new Float32Array(BLOCK_COLUMNS).fill(-1);
+    for (const point of points) {
+        const column = Math.min(BLOCK_COLUMNS - 1, Math.floor(point.x / columnWidth));
+        if (point.amplitude > levels[column]) levels[column] = point.amplitude;
+    }
+    // Bass bins are sparse on a log axis; a column without a bin repeats its neighbour
+    for (let column = 1; column < BLOCK_COLUMNS; column++) {
+        if (levels[column] < 0) levels[column] = levels[column - 1];
+    }
+
+    const step = (BLOCK_HEIGHT + BLOCK_GAP) * scale;
+    const height = BLOCK_HEIGHT * scale;
+    const gap = BLOCK_GAP * scale;
+    const flat = [];
+    for (let column = 0; column < BLOCK_COLUMNS; column++) {
+        const left = column * columnWidth + gap / 2;
+        const right = (column + 1) * columnWidth - gap / 2;
+        for (let level = 0; level + height <= levels[column]; level += step) {
+            const bottom = baseY - level;
+            const top = bottom - height;
+            flat.push(left, bottom, right, bottom, left, top, left, top, right, bottom, right, top);
+        }
+    }
+    return new Float32Array(flat);
+}
+
+// Spectrum wrapped around a ring, mirrored left/right: bass at the top, treble at the bottom.
+function buildRadialArray(points, centerX, centerY, baseY) {
+    const innerRadius = baseY * 0.14;
+    const maxLength = baseY * 0.34;
+    const flat = new Float32Array(points.length * 8);
+    for (let i = 0; i < points.length; i++) {
+        const angle = Math.PI * (i / points.length);
+        const outerRadius = innerRadius + (points[i].amplitude / baseY) * maxLength;
+        const sin = Math.sin(angle), cos = -Math.cos(angle);
+        for (const side of [1, -1]) {
+            const offset = i * 8 + (side === 1 ? 0 : 4);
+            flat[offset] = centerX + side * sin * innerRadius;
+            flat[offset + 1] = centerY + cos * innerRadius;
+            flat[offset + 2] = centerX + side * sin * outerRadius;
+            flat[offset + 3] = centerY + cos * outerRadius;
+        }
+    }
+    return flat;
+}
+
+const PEAK_FALL_PER_FRAME = 1.5; // CSS pixels
+
+// Markers that jump up with the signal and then fall slowly.
+function buildPeakCapsArray(points, scale) {
+    if (!peakCaps || peakCaps.length !== points.length) {
+        peakCaps = Float32Array.from(points, point => point.y);
+    }
+    const flat = new Float32Array(points.length * 2);
+    for (let i = 0; i < points.length; i++) {
+        // y grows downwards, so the smaller value is the higher peak
+        peakCaps[i] = Math.min(peakCaps[i] + PEAK_FALL_PER_FRAME * scale, points[i].y);
+        flat[i * 2] = points[i].x;
+        flat[i * 2 + 1] = peakCaps[i];
     }
     return flat;
 }
