@@ -1,114 +1,95 @@
-export const K = 11;
-export const z = [20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480];
-// Updated Q values - frequency dependent for better sound
-export const H_EFFICIENT = [0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 0.5];
-export const H = H_EFFICIENT;
+import {
+    BAND_COUNT, DEFAULT_FREQUENCIES, DEFAULT_QS, QUALITY_Q_SCALE,
+    clampNumber, cleanFilter, cleanMasterGain, cleanPreset, cleanPresetName,
+    cleanSbrOptions, cleanLimiterOptions, cleanStereoOptions, defaultFilters
+} from '../shared/config.js';
 
 export const PRESETS_PREFIX = "PRESETS.";
 
-export let state = {
+const FACTORY_PRESETS = {
+    "Bass Boost": { frequencies: DEFAULT_FREQUENCIES, gains: [8, 6.5, 5, 3, 1, 0, 0, 0, 0, 0, 0], qs: DEFAULT_QS, gain: 1 },
+    "Treble": { frequencies: DEFAULT_FREQUENCIES, gains: [0, 0, 0, 0, 0, 0, 1, 3, 5, 7, 8], qs: DEFAULT_QS, gain: 1 },
+    "Loudness": { frequencies: DEFAULT_FREQUENCIES, gains: [6, 4, 3, 0, -1, -2, -1, 0, 3, 5, 7], qs: DEFAULT_QS, gain: 1 }
+};
+
+export const state = {
     gain: 1,
-    filters: [],
+    filters: defaultFilters(),
     presets: {},
-    activeStreams: [], // Tab IDs
-    qualityMode: 'efficient', // 'efficient', 'quality', 'hifi'
-    sbrOptions: { enabled: false, gain: 1.0 },
-    limiterOptions: {
-        enabled: true,
-        attack: 0.1,
-        threshold: 0.95,
-        knee: 0.05,
-        lookaheadMs: 2.0,
-        detectorMode: 'peak',
-        rmsTimeMs: 50
-    }, // attack in seconds (100ms)
+    streams: [], // [{ id, title, favIconUrl }] for tabs being equalized
+    qualityMode: 'efficient',
+    sbrOptions: cleanSbrOptions(),
+    limiterOptions: cleanLimiterOptions(),
+    stereoOptions: cleanStereoOptions(),
+    autoHeadroom: false,
+    bypass: false,
     visualizerFps: 30
 };
 
+// Older versions stored some values as JSON strings; corrupt entries fall back to defaults.
+function parseStored(value) {
+    if (typeof value !== 'string') return value;
+    try { return JSON.parse(value); } catch { return undefined; }
+}
+
+export function cleanVisualizerFps(value) {
+    return Math.round(clampNumber(value, 15, 120, 30));
+}
+
 export async function initState() {
-    const data = await chrome.storage.local.get(null);
-    state.gain = data.GAIN ? JSON.parse(data.GAIN) : 1;
+    const [local, sync, session] = await Promise.all([
+        chrome.storage.local.get(null),
+        chrome.storage.sync.get(null),
+        chrome.storage.session.get(null)
+    ]);
 
-    state.filters = [];
-    for (let j = 0; j < K; j++) {
-        const key = "filter" + j;
-        if (data[key]) {
-            state.filters.push(JSON.parse(data[key]));
-        } else {
-            state.filters.push({ f: z[j], g: 0, q: H[j] });
-        }
-    }
+    state.gain = cleanMasterGain(parseStored(local.GAIN));
+    state.filters = defaultFilters().map((_, i) => cleanFilter(parseStored(local["filter" + i]), i));
+    state.qualityMode = Object.hasOwn(QUALITY_Q_SCALE, local.QUALITY_MODE) ? local.QUALITY_MODE : 'efficient';
+    state.sbrOptions = cleanSbrOptions(parseStored(local.SBR_OPTIONS));
+    state.limiterOptions = cleanLimiterOptions(parseStored(local.LIMITER_OPTIONS));
+    state.stereoOptions = cleanStereoOptions(local.STEREO_OPTIONS);
+    state.autoHeadroom = local.AUTO_HEADROOM === true;
+    state.visualizerFps = cleanVisualizerFps(local.VISUALIZER_FPS);
 
-    // Load quality mode setting
-    state.qualityMode = data.QUALITY_MODE || 'efficient';
+    // Session data survives service-worker restarts but not browser restarts.
+    state.streams = Array.isArray(session.STREAMS) ? session.STREAMS : [];
+    state.bypass = session.BYPASS === true;
 
-    // Load new settings
-    // Load new settings
-    if (data.SBR_OPTIONS) {
-        state.sbrOptions = JSON.parse(data.SBR_OPTIONS);
-    } else {
-        state.sbrOptions = { enabled: false, gain: 1.0 };
-    }
-
-    const limiterDefaults = {
-        enabled: true,
-        attack: 0.1,
-        threshold: 0.95,
-        knee: 0.05,
-        lookaheadMs: 2.0,
-        detectorMode: 'peak',
-        rmsTimeMs: 50
-    };
-    if (data.LIMITER_OPTIONS) {
-        state.limiterOptions = { ...limiterDefaults, ...JSON.parse(data.LIMITER_OPTIONS) };
-    } else {
-        state.limiterOptions = limiterDefaults;
-    }
-
-    if (data.VISUALIZER_FPS) {
-        state.visualizerFps = parseInt(data.VISUALIZER_FPS) || 30;
-    } else {
-        state.visualizerFps = 30;
-    }
-
-    const syncData = await chrome.storage.sync.get(null);
     state.presets = {};
+    for (const key in sync) {
+        if (!key.startsWith(PRESETS_PREFIX)) continue;
+        const name = cleanPresetName(key.slice(PRESETS_PREFIX.length));
+        const preset = cleanPreset(sync[key]);
+        if (name && preset) state.presets[name] = preset;
+    }
+    // Factory presets come back if deleted; a user preset with the same name wins.
+    for (const name in FACTORY_PRESETS) {
+        state.presets[name] ??= cleanPreset(FACTORY_PRESETS[name]);
+    }
+}
 
-    // Default Presets
-    const defaults = {
-        "Bass Boost": {
-            frequencies: z,
-            gains: [8, 6.5, 5, 3, 1, 0, 0, 0, 0, 0, 0],
-            qs: H,
-            gain: 1
-        },
-        "Treble": {
-            frequencies: z,
-            gains: [0, 0, 0, 0, 0, 0, 1, 3, 5, 7, 8],
-            qs: H,
-            gain: 1
-        },
-        "Loudness": {
-            frequencies: z,
-            gains: [6, 4, 3, 0, -1, -2, -1, 0, 3, 5, 7],
-            qs: H,
-            gain: 1
-        }
+export function saveEq() {
+    const items = { GAIN: JSON.stringify(state.gain) };
+    for (let i = 0; i < BAND_COUNT; i++) items["filter" + i] = JSON.stringify(state.filters[i]);
+    return chrome.storage.local.set(items);
+}
+
+export function saveSession() {
+    return chrome.storage.session.set({ STREAMS: state.streams, BYPASS: state.bypass });
+}
+
+// Everything the audio engine needs, sent as one message.
+export function dspState() {
+    return {
+        gain: state.gain,
+        filters: state.filters,
+        qScale: QUALITY_Q_SCALE[state.qualityMode],
+        sbrOptions: state.sbrOptions,
+        limiterOptions: state.limiterOptions,
+        stereoOptions: state.stereoOptions,
+        autoHeadroom: state.autoHeadroom,
+        bypass: state.bypass,
+        visualizerFps: state.visualizerFps
     };
-
-    // Load saved presets first
-    for (let key in syncData) {
-        if (key.startsWith(PRESETS_PREFIX)) {
-            state.presets[key.slice(PRESETS_PREFIX.length)] = syncData[key];
-        }
-    }
-
-    // Merge defaults (only if not already present to allow overrides? Or just force add them?)
-    // If I want them to be "factory presets" that persist, I should add them if not present.
-    // But if user deletes "Bass Boost", it will come back. That's usually fine for "Defaults".
-    for (let key in defaults) {
-        if (!state.presets[key]) {
-            state.presets[key] = defaults[key];
-        }
-    }
 }

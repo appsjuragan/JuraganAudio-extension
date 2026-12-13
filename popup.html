@@ -19,9 +19,12 @@
     <div class="dashboard-grid">
       <!-- Left: Power & Reset -->
       <div class="dash-section power-section">
-        <button id="eqTabButton" class="power-btn" title="Toggle EQ for this tab">
-          <span class="power-icon">⏻</span> EQ
-        </button>
+        <div class="power-row">
+          <button id="eqTabButton" class="power-btn" title="Toggle EQ for this tab">
+            <span class="power-icon">⏻</span> EQ
+          </button>
+          <button id="bypassButton" title="Bypass all processing to compare with the original sound (A/B)">A/B</button>
+        </div>
         <button id="resetFiltersButton" title="Reset all filters to flat">Reset</button>
       </div>
 
@@ -62,9 +65,10 @@
           </select>
           <button id="vizButton" title="Toggle Spectrum Visualizer">Visualizer</button>
         </div>
+
         <div class="io-row">
           <button id="exportPresetsButton" title="Export Presets">Export</button>
-          <button id="importPresetsButton" title="Import Presets">Import</button>
+          <button id="importPresetsButton" title="Import presets (JSON) or an AutoEq / Equalizer APO ParametricEQ.txt profile">Import</button>
         </div>
       </div>
     </div>
@@ -72,8 +76,7 @@
     <!-- Hidden elements -->
     <div style="display:none;">
       <span id="userPresetSpan"></span>
-      <button id="bassBoostButton">Bass Boost</button>
-      <input type="file" id="importPresetsFile" />
+      <input type="file" id="importPresetsFile" accept=".json,.txt" />
     </div>
   </div>
 
@@ -83,10 +86,22 @@
       <label id="label-1" for="tab-1">Controls</label>
       <label for="tab-2">Guide</label>
       <label for="tab-3">Active Tabs</label>
+
       <button id="themeToggle" title="Toggle Light/Dark Mode">🌓</button>
       <button id="settingsToggle" title="Settings">
         <img src="assets/cog.svg" width="16" height="16" alt="Settings">
       </button>
+
+    </div>
+    <div id="visualizerStyleSelectContainer">
+      <select id="visualizerStyleSelect" title="Visualizer style" style="width:120px">
+        <option value="default">Default</option>
+        <option value="fancy-line">Fancy Line</option>
+        <option value="bars">Bars</option>
+        <option value="dots">Dots</option>
+        <option value="mirror-bars">Mirror Bars</option>
+        <option value="mountain">Mountain</option>
+      </select>
     </div>
   </h1>
 
@@ -98,8 +113,8 @@
       <span id="sbrIndicator" title="Spectral Band Replication active - restoring high frequencies">SBR</span>
       <svg id="gainSvg" width="30" height="300"></svg>
       <div id="eqGraphContainer">
-        <canvas id="visualizerCanvas" width="640" height="300"></canvas>
-        <svg id="eqSvg" width="640" height="300"></svg>
+        <canvas id="visualizerCanvas" width="740" height="300"></canvas>
+        <svg id="eqSvg" width="740" height="300"></svg>
       </div>
       <div id="eqOptionsDiv">
       </div>
@@ -141,15 +156,22 @@
         &bull; <strong>Limiter (LIM):</strong> Prevents digital distortion. If the <strong>LIM</strong> indicator glows,
         JuraganAudio
         is protecting your ears and speakers.<br>
-        &bull; <strong>Quality Modes:</strong> Choose <strong>Efficient</strong> for battery saving or
-        <strong>Hi-Fi</strong>
-        for the highest fidelity processing.
+        &bull; <strong>Quality Modes:</strong> <strong>Efficient</strong> keeps each band wide and smooth.
+        <strong>Quality</strong> and <strong>Hi-Fi</strong> make every band narrower for more precise adjustments.
       </p>
 
       <h3>💾 Presets</h3>
       <p>
         Found your perfect sound? Type a name and click <strong>+</strong> to save it. High-quality audio is now just
-        one click away.
+        one click away. <strong>Import</strong> also reads headphone correction profiles from AutoEq or Equalizer APO
+        (<em>ParametricEQ.txt</em>).
+      </p>
+
+      <h3>🧪 Compare and Shape</h3>
+      <p>
+        &bull; <strong>A/B:</strong> Bypasses all processing so you can compare with the original sound.<br>
+        &bull; <strong>Auto Headroom:</strong> Lowers the volume by your largest boost, so the limiter rarely acts.<br>
+        &bull; <strong>Stereo tools (Settings):</strong> Mono, stereo width and left/right balance.
       </p>
 
       <h3>
@@ -204,12 +226,21 @@
             </label>
           </div>
           <div class="setting-row">
+            <span class="setting-label" title="Lowers the volume by the largest EQ boost so the limiter rarely has to act">Auto Headroom</span>
+            <label class="switch">
+              <input type="checkbox" id="autoHeadroomToggle">
+              <span class="slider round"></span>
+              <span class="switch-text on">ON</span>
+              <span class="switch-text off">OFF</span>
+            </label>
+          </div>
+          <div class="setting-row">
             <span class="setting-label">Limiter Attack time</span>
             <div class="range-container">
               <span class="range-min">10 ms</span>
-              <input type="range" id="limiterAttack" min="10" max="1000" step="10" value="100">
+              <input type="range" id="limiterAttack" min="10" max="1000" step="10" value="10">
               <span class="range-max">1000ms</span>
-              <div class="range-value" id="limiterAttackValue">100ms</div>
+              <div class="range-value" id="limiterAttackValue">10ms</div>
             </div>
           </div>
           <div class="setting-row">
@@ -255,6 +286,37 @@
               <input type="range" id="limiterRmsTime" min="10" max="200" step="10" value="50">
               <span class="range-max">200 ms</span>
               <div class="range-value" id="limiterRmsTimeValue">50ms</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stereo Section -->
+        <div class="setting-group">
+          <div class="setting-row">
+            <span class="setting-label">Mono</span>
+            <label class="switch">
+              <input type="checkbox" id="stereoMono">
+              <span class="slider round"></span>
+              <span class="switch-text on">ON</span>
+              <span class="switch-text off">OFF</span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <span class="setting-label">Stereo Width</span>
+            <div class="range-container">
+              <span class="range-min">0%</span>
+              <input type="range" id="stereoWidth" min="0" max="200" step="5" value="100">
+              <span class="range-max">200%</span>
+              <div class="range-value" id="stereoWidthValue">100%</div>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span class="setting-label">Balance</span>
+            <div class="range-container">
+              <span class="range-min">L</span>
+              <input type="range" id="stereoBalance" min="-100" max="100" step="5" value="0">
+              <span class="range-max">R</span>
+              <div class="range-value" id="stereoBalanceValue">C</div>
             </div>
           </div>
         </div>

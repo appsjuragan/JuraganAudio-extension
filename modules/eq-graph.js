@@ -1,10 +1,11 @@
 
 import * as EQMath from './eq-math.js';
+import { biquadCoefficients, magnitudeDb } from '../worklet/modules/biquad.js';
 
 let eqSvg = null;
 let gainSvg = null;
 let filterLines = {};
-let sampleRate = 44100;
+let qScale = 1; // Quality-mode sharpening, so the curve matches the audio
 
 // Callbacks for message passing
 let onGainChangeStart = null;
@@ -28,12 +29,13 @@ export function init(callbacks) {
 }
 
 
-export function setSampleRate(rate) {
-    sampleRate = rate;
-    EQMath.setSampleRate(rate);
+export function setQScale(scale) {
+    qScale = scale || 1;
 }
 
 export function drawEQ(filters, gainVal) {
+    const isLight = document.body.classList.contains("light-mode");
+
     // Corresponds to $
     if (eqSvg) eqSvg.clear();
     if (gainSvg) gainSvg.clear();
@@ -53,7 +55,8 @@ export function drawEQ(filters, gainVal) {
     gainSvg.attr({ fill: "transparent", height: EQMath.HEIGHT, width: EQMath.GAIN_WIDTH });
 
     // Background rect
-    eqSvg.rect(0, 0, EQMath.WIDTH, EQMath.HEIGHT).attr({ stroke: "rgba(255,255,255,0.1)" });
+    const bgStroke = isLight ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.1)";
+    eqSvg.rect(0, 0, EQMath.WIDTH, EQMath.HEIGHT).attr({ stroke: bgStroke });
 
     // Draw filter curves
     drawAllCurves(filters);
@@ -62,13 +65,12 @@ export function drawEQ(filters, gainVal) {
     drawGrid(eqSvg);
 
     // Draw Gain Line (Dashed)
-    const isLight = document.body.classList.contains("light-mode");
-    const gainLineColor = isLight ? "#1f2937" : "#f3f4f6";
+    const gainLineColor = isLight ? "#4b5563" : "#f3f4f6";
     eqSvg.line(0, gainVal.y, EQMath.WIDTH, gainVal.y)
         .attr({
             stroke: gainLineColor,
             "stroke-dasharray": "5,5",
-            "stroke-opacity": 0.3,
+            "stroke-opacity": isLight ? 0.4 : 0.3,
             "pointer-events": "none"
         }).addClass("gainIndicatorLine");
 
@@ -81,8 +83,8 @@ export function drawEQ(filters, gainVal) {
 
 function drawGainSlider(gainObj) {
     const isLight = document.body.classList.contains("light-mode");
-    const mutedColor = isLight ? "#6b7280" : "#9ca3af";
-    const mainColor = isLight ? "#1f2937" : "#f3f4f6";
+    const mutedColor = isLight ? "#4b5563" : "#9ca3af";
+    const mainColor = isLight ? "#374151" : "#f3f4f6";
 
     const midX = EQMath.GAIN_WIDTH / 2;
     const y0 = EQMath.gainToY(EQMath.MIN_GAIN); // k = -30
@@ -143,31 +145,56 @@ function drawAllCurves(filters) { // re
     }
 }
 
-function drawGrid(svg) { // ae
+function drawGrid(svg) {
     const isLight = document.body.classList.contains("light-mode");
-    const labelColor = isLight ? "#4b5563" : "#6b7280";
-    const gridOpacity = isLight ? 0.12 : 0.08;
+    const labelColor = isLight ? "#374151" : "#6b7280";
+    const gridOpacity = isLight ? 0.15 : 0.08;
 
-    // Draw vertical frequency lines
-    const maxFreq = EQMath.MAX_FREQ;
-    for (let freq = 5; freq < maxFreq; freq *= 2) {
+    // Vertical frequency grid (octaves)
+    for (let freq = 5; freq < EQMath.MAX_FREQ; freq *= 2) {
         const x = EQMath.freqToX(freq);
-        svg.line(x, 0, x, EQMath.HEIGHT).attr({ stroke: "#9ca3af", "stroke-opacity": gridOpacity }); // Full vertical lines
-        svg.line(x, EQMath.HEIGHT, x, EQMath.HEIGHT - 10).attr({ stroke: "#9ca3af", "stroke-opacity": 0.3 });
-        svg.text(x, EQMath.HEIGHT - 12, "" + Math.round(xToFreqForLabel(x)))
-            .attr({ fill: labelColor, "text-anchor": "middle", "font-size": 8 });
+
+        svg.line(x, 0, x, EQMath.HEIGHT).attr({
+            stroke: "#9ca3af",
+            "stroke-opacity": gridOpacity
+        });
+
+        svg.line(x, EQMath.HEIGHT, x, EQMath.HEIGHT - 10).attr({
+            stroke: "#9ca3af",
+            "stroke-opacity": 0.3
+        });
+
+        svg.text(
+            x,
+            EQMath.HEIGHT - 12,
+            Math.round(xToFreqForLabel(x))
+        ).attr({
+            fill: labelColor,
+            "text-anchor": "middle",
+            "font-size": 8
+        });
     }
 
-    // Draw horizontal gain lines
+    // Horizontal gain grid
     const step = 5;
     for (let g = EQMath.MIN_GAIN; g <= EQMath.MAX_GAIN; g += step) {
         const y = EQMath.gainToY(g);
-        svg.line(0, y, EQMath.WIDTH, y).attr({ stroke: "#9ca3af", "stroke-opacity": gridOpacity }); // Full horizontal lines
-        svg.text(4, y - 2, "" + g)
-            .attr({ fill: labelColor, "font-size": 8, "dominant-baseline": "auto" });
+        const isZero = g === 0;
+
+        svg.line(-40, y, EQMath.WIDTH, y).attr({
+            stroke: isZero && isLight ? "#94a3b8" : "#9ca3af",
+            "stroke-opacity": isZero ? (isLight ? 0.4 : 0.25) : gridOpacity
+        });
+
+        svg.text(4, y - 2, "" + g).attr({
+            fill: isZero
+                ? (isLight ? "#374151" : "#d1d5db")
+                : labelColor,
+            "font-size": 8,
+            "font-weight": isZero ? "600" : "normal"
+        });
     }
 }
-
 function xToFreqForLabel(x) { // l
     return Math.pow(x / EQMath.WIDTH, 4) * EQMath.MAX_FREQ;
 }
@@ -303,109 +330,18 @@ function getElementPos(el) { // v
 }
 
 
-// The complex math for updating curves (d function)
-function updateFilterCurve(svg, filter, index) { // d
-    // filter has: frequency, q, gain, t (type)
+// Draws one band's response from the same biquad coefficients the audio engine uses.
+function updateFilterCurve(svg, filter, index) {
+    const i = filter.gain; // dB
+    const h = filter.t === "peaking" ? "#818cf8" : "#22d3ee";
+    const fs = EQMath.getSampleRate();
+    const coefficients = biquadCoefficients(filter.t, filter.frequency, filter.q * qScale, i, fs);
 
-    const r = filter.frequency;
-    const a = filter.q;
-    const i = filter.gain; // in dB
-    const E = sampleRate; // use module-scoped sampleRate
-
-    // Math logic from original `d` function
-    const o = Math.tan((Math.PI * r) / E);
-    let s, u = 0, l = 0, f_val = 0, v = 0, d = 0;
-
-    // i is gain in dB.
-    // c variable in d function: var c = Math.pow(10, Math.abs(i) / 20);
-    const c_val = Math.pow(10, Math.abs(i) / 20);
-
-    let h = "#9ca3af"; // color
-
-    if (filter.t === "peaking") {
-        h = "#818cf8"; // w -> Primary
-        if (i >= 0) {
-            s = 1 / (1 + (1 / a) * o + o * o);
-            u = (1 + (c_val / a) * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - (c_val / a) * o + o * o) * s;
-            v = l;
-            d = (1 - (1 / a) * o + o * o) * s;
-        } else {
-            s = 1 / (1 + (c_val / a) * o + o * o);
-            u = (1 + (1 / a) * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - (1 / a) * o + o * o) * s;
-            v = l;
-            d = (1 - (c_val / a) * o + o * o) * s;
-        }
-    } else if (filter.t === "highshelf") {
-        h = "#22d3ee"; // b -> Accent
-        // ... (copy math)
-        const sqrt2 = Math.SQRT2;
-        const sqrt2c = Math.sqrt(2 * c_val);
-
-        if (i >= 0) {
-            s = 1 / (1 + sqrt2 * o + o * o);
-            u = (c_val + sqrt2c * o + o * o) * s;
-            l = 2 * (o * o - c_val) * s;
-            f_val = (c_val - sqrt2c * o + o * o) * s;
-            v = 2 * (o * o - 1) * s;
-            d = (1 - sqrt2 * o + o * o) * s;
-        } else {
-            s = 1 / (c_val + sqrt2c * o + o * o);
-            u = (1 + sqrt2 * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - sqrt2 * o + o * o) * s;
-            v = 2 * (o * o - c_val) * s;
-            d = (c_val - sqrt2c * o + o * o) * s;
-        }
-    } else if (filter.t === "lowshelf") {
-        h = "#22d3ee"; // b -> Accent
-        const sqrt2 = Math.SQRT2;
-        const sqrt2c = Math.sqrt(2 * c_val);
-
-        if (i >= 0) {
-            s = 1 / (1 + sqrt2 * o + o * o);
-            u = (1 + sqrt2c * o + c_val * o * o) * s;
-            l = 2 * (c_val * o * o - 1) * s;
-            f_val = (1 - sqrt2c * o + c_val * o * o) * s;
-            v = 2 * (o * o - 1) * s;
-            d = (1 - sqrt2 * o + o * o) * s;
-        } else {
-            s = 1 / (1 + sqrt2c * o + c_val * o * o);
-            u = (1 + sqrt2 * o + o * o) * s;
-            l = 2 * (o * o - 1) * s;
-            f_val = (1 - sqrt2 * o + o * o) * s;
-            v = 2 * (c_val * o * o - 1) * s;
-            d = (1 - sqrt2c * o + c_val * o * o) * s;
-        }
-    }
-
-    // Calculate curve points
-    let points = [];
-    const T = EQMath.WIDTH;
+    const points = [];
     const B = EQMath.HEIGHT;
-
-    for (let g = 0; g < T; g += 2) {
-        const p = Math.pow(g / T, 4) * Math.PI; // L(g/T) * PI
-        const yVal = Math.pow(Math.sin(p / 2), 2);
-
-        // Complex formula from original code
-        let M = Math.log(
-            (Math.pow(u + l + f_val, 2) - 4 * (u * l + 4 * u * f_val + l * f_val) * yVal + 16 * u * f_val * yVal * yVal) /
-            (Math.pow(1 + v + d, 2) - 4 * (v + 4 * d + v * d) * yVal + 16 * d * yVal * yVal)
-        );
-
-        M = (M * 10) / Math.LN10; // Convert to dB?  10 * log10(...)
-        M = EQMath.gainToY(M);
-
-        if (M === -Infinity) {
-            M = B - 1;
-        }
-
-        if (Math.abs(M - B / 2) > 1) { // Optimization?
-            // Use concat for flattening [x, y]
+    for (let g = 2; g < EQMath.WIDTH; g += 2) {
+        const M = EQMath.gainToY(magnitudeDb(coefficients, EQMath.xToFreq(g), fs));
+        if (Math.abs(M - B / 2) > 1) { // Skip the flat part of the curve
             points.push(g);
             points.push(M);
         }

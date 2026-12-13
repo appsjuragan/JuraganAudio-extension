@@ -1,32 +1,12 @@
-const z = [20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480];
-const H = [0.5, 0.55, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 0.5];
+import { parseAutoEq } from './shared/autoeq.js';
 
-const DEFAULTS = {
-    "Bass Boost": {
-        frequencies: z,
-        gains: [8, 6.5, 5, 3, 1, 0, 0, 0, 0, 0, 0],
-        qs: H,
-        gain: 1
-    },
-    "Treble": {
-        frequencies: z,
-        gains: [0, 0, 0, 0, 0, 0, 1, 3, 5, 7, 8],
-        qs: H,
-        gain: 1
-    },
-    "Loudness": {
-        frequencies: z,
-        gains: [6, 4, 3, 0, -1, -2, -1, 0, 3, 5, 7],
-        qs: H,
-        gain: 1
-    }
-};
+const MAX_IMPORT_BYTES = 1024 * 1024;
 
 let presetsCache = {};
 
 export function updatePresetsUI(userPresets, onPresetClick, currentFilters, currentGain) {
-    // Merge defaults (User presets override defaults if name collides)
-    const allPresets = { ...DEFAULTS, ...(userPresets || {}) };
+    // The service worker already merges the factory presets in.
+    const allPresets = userPresets || {};
     presetsCache = allPresets; // Cache for export
 
     const select = document.getElementById("presetSelect");
@@ -115,16 +95,31 @@ export async function exportPresets(name) {
     return true;
 }
 
-export function importPresets(file, callback) {
+// Reads a JuraganAudio JSON export, or an Equalizer APO / AutoEq "ParametricEQ.txt" profile.
+// onPresets(presets, droppedFilters) or onError(message) is called once.
+export function importPresets(file, onPresets, onError) {
     if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+        onError("That file is too large to be a preset file.");
+        return;
+    }
 
     const reader = new FileReader();
+    reader.onerror = () => onError("Could not read that file.");
     reader.onload = (e) => {
+        const text = e.target.result;
         try {
-            const presets = JSON.parse(e.target.result);
-            if (callback) callback(presets);
-        } catch (err) {
-            console.error("Error parsing presets file:", err);
+            const presets = JSON.parse(text);
+            if (presets && typeof presets === 'object') onPresets(presets, 0);
+            else onError("No presets found in that file.");
+        } catch {
+            const autoEq = parseAutoEq(text);
+            if (!autoEq) {
+                onError("Not a preset file: expected JSON or an AutoEq ParametricEQ.txt profile.");
+                return;
+            }
+            const name = file.name.replace(/\.[^.]+$/, '');
+            onPresets({ [name]: autoEq.preset }, autoEq.dropped);
         }
     };
     reader.readAsText(file);

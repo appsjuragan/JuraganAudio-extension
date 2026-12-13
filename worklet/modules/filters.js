@@ -1,97 +1,50 @@
+import { biquadCoefficients, magnitudeDb } from './biquad.js';
+
+// 64 log-spaced probe frequencies, 20 Hz to 20 kHz, for the peak-boost estimate.
+const PROBE_FREQUENCIES = Array.from({ length: 64 }, (_, i) => 20 * Math.pow(1000, i / 63));
+
+// JS mirror of the EQ: source of the values pushed to WASM, and the fallback DSP.
 export class JuraganAudioFilters {
-    constructor(sampleRate, numFilters, centerFrequencies) {
+    constructor(sampleRate, numFilters) {
         this.sampleRate = sampleRate;
-        this.numFilters = numFilters;
-        this.centerFrequencies = centerFrequencies;
-        this.qualityMode = 'efficient';
-        this.filters = [];
-        this.initFilters();
-    }
-
-    initFilters() {
-        this.filters = this.centerFrequencies.map((freq, index) => ({
-            type: index === 0 ? 'lowshelf' : (index === this.numFilters - 1 ? 'highshelf' : 'peaking'),
-            frequency: freq,
-            gain: 0,
-            q: this.getQForFrequency(freq),
+        this.filters = Array.from({ length: numFilters }, (_, index) => ({
+            type: index === 0 ? 'lowshelf' : (index === numFilters - 1 ? 'highshelf' : 'peaking'),
+            frequency: 1000, gain: 0, q: 1,
             b0: 1, b1: 0, b2: 0, a1: 0, a2: 0,
-            x1L: 0, x2L: 0, y1L: 0, y2L: 0,
-            x1R: 0, x2R: 0, y1R: 0, y2R: 0
+            x1: [0, 0], x2: [0, 0], y1: [0, 0], y2: [0, 0]
         }));
-        this.updateAllFilterCoefficients();
     }
 
-    getFilters() {
-        return this.filters;
+    setFilter(index, frequency, q, gain) {
+        const filter = this.filters[index];
+        if (!filter) return;
+        filter.frequency = frequency;
+        filter.q = q;
+        filter.gain = gain;
+        Object.assign(filter, biquadCoefficients(filter.type, frequency, q, gain, this.sampleRate));
     }
 
-    setQualityMode(mode) {
-        this.qualityMode = mode;
-        this.filters.forEach(filter => {
-            filter.q = this.getQForFrequency(filter.frequency);
-        });
-        this.updateAllFilterCoefficients();
-    }
-
-    getQForFrequency(freq) {
-        let q = 1.0;
-        if (freq < 100) q = 0.7;
-        else if (freq < 500) q = 0.9;
-        else if (freq < 2000) q = 1.1;
-        else if (freq < 8000) q = 1.3;
-        else q = 1.5;
-
-        if (this.qualityMode === 'efficient') return q * 0.8;
-        else if (this.qualityMode === 'quality') return q * 1.0;
-        else return q * 1.2;
-    }
-
-    updateAllFilterCoefficients() {
-        this.filters.forEach(filter => this.calculateBiquadCoefficients(filter));
-    }
-
-    calculateBiquadCoefficients(filter) {
-        const { type, frequency, gain, q } = filter;
-        const w0 = 2 * Math.PI * frequency / this.sampleRate;
-        const cosW0 = Math.cos(w0);
-        const sinW0 = Math.sin(w0);
-        const alpha = sinW0 / (2 * q);
-        const A = Math.pow(10, gain / 40);
-        let b0, b1, b2, a0, a1, a2;
-
-        if (type === 'lowshelf') {
-            b0 = A * ((A + 1) - (A - 1) * cosW0 + 2 * Math.sqrt(A) * alpha);
-            b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
-            b2 = A * ((A + 1) - (A - 1) * cosW0 - 2 * Math.sqrt(A) * alpha);
-            a0 = (A + 1) + (A - 1) * cosW0 + 2 * Math.sqrt(A) * alpha;
-            a1 = -2 * ((A - 1) + (A + 1) * cosW0);
-            a2 = (A + 1) + (A - 1) * cosW0 - 2 * Math.sqrt(A) * alpha;
-        } else if (type === 'highshelf') {
-            b0 = A * ((A + 1) + (A - 1) * cosW0 + 2 * Math.sqrt(A) * alpha);
-            b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
-            b2 = A * ((A + 1) + (A - 1) * cosW0 - 2 * Math.sqrt(A) * alpha);
-            a0 = (A + 1) - (A - 1) * cosW0 + 2 * Math.sqrt(A) * alpha;
-            a1 = 2 * ((A - 1) - (A + 1) * cosW0);
-            a2 = (A + 1) - (A - 1) * cosW0 - 2 * Math.sqrt(A) * alpha;
-        } else {
-            b0 = 1 + alpha * A; b1 = -2 * cosW0; b2 = 1 - alpha * A;
-            a0 = 1 + alpha / A; a1 = -2 * cosW0; a2 = 1 - alpha / A;
+    // Largest boost of the whole EQ curve in dB (0 when the curve only cuts).
+    peakGainDb() {
+        let peak = 0;
+        for (const frequency of PROBE_FREQUENCIES) {
+            let sum = 0;
+            for (const filter of this.filters) sum += magnitudeDb(filter, frequency, this.sampleRate);
+            if (sum > peak) peak = sum;
         }
-        filter.b0 = b0 / a0; filter.b1 = b1 / a0; filter.b2 = b2 / a0;
-        filter.a1 = a1 / a0; filter.a2 = a2 / a0;
+        return peak;
     }
 
-    processBiquad(filter, input, channel) {
-        const isLeft = channel === 'L';
-        const x1 = isLeft ? filter.x1L : filter.x1R;
-        const x2 = isLeft ? filter.x2L : filter.x2R;
-        const y1 = isLeft ? filter.y1L : filter.y1R;
-        const y2 = isLeft ? filter.y2L : filter.y2R;
-
-        const output = filter.b0 * input + filter.b1 * x1 + filter.b2 * x2 - filter.a1 * y1 - filter.a2 * y2;
-
-        if (isLeft) { filter.x2L = filter.x1L; filter.x1L = input; filter.y2L = filter.y1L; filter.y1L = output; }
-        else { filter.x2R = filter.x1R; filter.x1R = input; filter.y2R = filter.y1R; filter.y1R = output; }
-        return output;
+    // Runs one sample through every band. channel is 0 (left) or 1 (right).
+    process(input, channel) {
+        let sample = input;
+        for (const f of this.filters) {
+            const output = f.b0 * sample + f.b1 * f.x1[channel] + f.b2 * f.x2[channel]
+                - f.a1 * f.y1[channel] - f.a2 * f.y2[channel];
+            f.x2[channel] = f.x1[channel]; f.x1[channel] = sample;
+            f.y2[channel] = f.y1[channel]; f.y1[channel] = output;
+            sample = output;
+        }
+        return sample;
     }
 }

@@ -117,6 +117,12 @@
     height: 30px
 }
 
+#visualizerStyleSelect {
+    width: 100%;
+    height: 30px;
+    background-color: var(--input-bg);
+}
+
 #vizButton.on {
     background: rgba(34, 211, 238, 0.1);
     border-color: var(--color-accent);
@@ -138,4 +144,27 @@
 #deletePresetButton {
     background: rgba(239, 68, 68, 0.05);
     color: #f87171
+}
+
+
+.power-row {
+    display: flex;
+    gap: 6px
+}
+
+.power-row #eqTabButton {
+    flex: 1
+}
+
+#bypassButton {
+    width: 44px;
+    height: 30px;
+    padding: 0;
+    font-weight: 600
+}
+
+#bypassButton.on {
+    background: rgba(250, 204, 21, 0.12);
+    border-color: #facc15;
+    color: #facc15
 }

@@ -15,6 +15,13 @@ Built on a foundation of professional DSP principles and powered by a custom **R
 ![Settings & Customization](assets/ScreenShot2.png)
 
 
+*Multi tabs support*
+![Multi tabs support](assets/ScreenShot3.png)
+
+*Themes and visualizers*
+![Themes and visualizers](assets/ScreenShot4.png)
+
+
 ---
 
 ## 🔥 Why JuraganAudio?
@@ -37,12 +44,16 @@ Missing that high-end sparkle? Our SBR technology intelligently reconstructs hig
 
 ## ✨ Key Features
 
-- **Real-time Spectrum Visualizer**: A beautiful, responsive SVG-based visualizer that shows you exactly what your audio looks like as you Hear it.
+- **Real-time Spectrum Visualizer**: A beautiful, responsive WebGL visualizer that shows you exactly what your audio looks like as you Hear it.
 - **Intelligent Soft Limiting**: Crank the volume without fear. Our built-in soft limiter prevents harsh clipping distortion, ensuring a clean, powerful output.
-- **3 Professional Quality Modes**:
-  - ⚡ **Efficient**: Optimized for low resource usage.
-  - 🎵 **Quality**: Enhanced precision for the perfect daily balance.
-  - 🎧 **Hi-Fi**: Maximum Q-factor precision for the ultimate listening experience.
+- **3 Quality Modes** (they set how narrow each EQ band is; CPU use is the same):
+  - ⚡ **Efficient**: Wide, smooth bands.
+  - 🎵 **Quality**: Bands 25% narrower.
+  - 🎧 **Hi-Fi**: Bands 50% narrower, for the most precise adjustments.
+- **A/B Bypass**: One click to compare the processed sound with the original.
+- **Stereo Tools**: Mono, stereo width (0–200%) and left/right balance.
+- **Auto Headroom**: Lowers the volume by your largest EQ boost, so the limiter rarely has to act.
+- **AutoEq Import**: Import headphone correction profiles from AutoEq or Equalizer APO (`ParametricEQ.txt`).
 - **Preset Management**: Instant access to your favorite setups. Save, Export, and Import presets with ease.
 - **Per-Tab Control**: Independently EQ different tabs or apply settings globally—the power is in your hands.
 
@@ -63,6 +74,41 @@ Missing that high-end sparkle? Our SBR technology intelligently reconstructs hig
 3. **Sculpt**: Drag the nodes on the interactive graph to find your perfect curve.
 4. **Enhance**: Use the SBR toggle and Quality selector to add that final professional polish.
 5. **Save**: Click the "+" to save your masterpiece as a preset.
+
+---
+
+## 🆕 What's New in 1.1.0
+
+**Fixed**
+- Settings and the list of equalized tabs survive service-worker restarts.
+- Capture survives long pauses (the offscreen document is no longer closed after 30 s of silence).
+- Every popup message was handled twice by the audio engine; it is now handled once.
+- "Stop EQ" in the Active Tabs list, double-click reset of a band, and the Visualizer FPS setting now work.
+- The EQ curve is drawn from the same filter maths as the audio, and the spectrum lines up with the EQ bands.
+- The Vol scale shows true decibels (20·log10).
+- The JS fallback engine works when WASM cannot load.
+- Default limiter attack is 10 ms (100 ms let loud peaks through).
+
+**Faster**
+- No FFT and no memory allocation on the audio thread; spectrum data is sent as binary, only while the popup is open.
+- The offscreen audio document is created only when a tab is equalized.
+
+**Safer**
+- The `tabs` permission and `web_accessible_resources` are gone: the extension no longer has access to the titles and
+  URLs of all tabs, and websites cannot probe its files.
+- Imported presets and every message value are validated and clamped before they reach storage or the audio engine.
+
+---
+
+## 🧪 Testing
+
+```bash
+node --test tests/dsp.test.mjs          # DSP maths, AutoEq parser, validation
+npm i playwright && node tests/e2e.mjs  # loads the extension in Chrome and measures the audio
+```
+
+Set `CHROME_PATH` to a Chrome for Testing or Chromium binary for the end-to-end test. Add `--long` to also check
+that capture survives 40 s of silence.
 
 ---
 

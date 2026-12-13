@@ -2,8 +2,10 @@ export class JuraganAudioFFT {
     constructor(fftSize) {
         this.fftSize = fftSize;
         this.fftBuffer = new Float32Array(this.fftSize);
-        this.fftPosition = 0;
-        this.fftCounter = 0;
+        // Reused every call: allocating on the audio thread causes GC glitches.
+        this.real = new Float32Array(this.fftSize);
+        this.imag = new Float32Array(this.fftSize);
+        this.magnitudes = new Float32Array(this.fftSize / 2);
 
         // Initialize FFT window (Hann)
         this.window = new Float32Array(this.fftSize);
@@ -33,25 +35,14 @@ export class JuraganAudioFFT {
         }
     }
 
-    reset() {
-        this.fftPosition = 0;
-        this.fftCounter = 0;
-        this.fftBuffer.fill(0);
-    }
-
     getBuffer() {
         return this.fftBuffer;
     }
 
-    addToBuffer(sample) {
-        this.fftBuffer[this.fftPosition++] = sample;
-        if (this.fftPosition >= this.fftSize) this.fftPosition = 0;
-    }
-
     performFFT(input) {
         const n = this.fftSize;
-        const real = new Float32Array(n);
-        const imag = new Float32Array(n);
+        const real = this.real;
+        const imag = this.imag;
 
         for (let i = 0; i < n; i++) {
             const val = input[i] * this.window[i];
@@ -73,11 +64,10 @@ export class JuraganAudioFFT {
             }
         }
 
-        const magnitudes = new Float32Array(n / 2);
+        // Linear magnitudes, the same scale the WASM detector uses.
+        const magnitudes = this.magnitudes;
         for (let i = 0; i < n / 2; i++) {
             magnitudes[i] = Math.sqrt(real[i] * real[i] + imag[i] * imag[i]);
-            let db = 20 * Math.log10(magnitudes[i] + 1e-6);
-            magnitudes[i] = Math.max(0, (db + 100) / 100);
         }
         return magnitudes;
     }
